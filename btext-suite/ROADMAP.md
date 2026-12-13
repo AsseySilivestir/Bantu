@@ -3,6 +3,13 @@
 Tokenizers and text features for Bantu. Paired with btorch's sequence layers
 (phase 8) because neither is useful alone.
 
+> **Status update (December 2026).** The LLM-facing parts were built under
+> `btext/` (see `docs/btext.md`): a byte-level BPE tokenizer with the Qwen2
+> pre-tokenizer and chat template (T1, T3 in pure Bantu, differential against
+> Hugging Face `tokenizers`), `llm.b` (attention, RoPE, KV cache) and a
+> safetensors reader. The `tok_` native kernels (T2), WordPiece/Unigram (T4)
+> and the classical vectorizers (T6) remain open.
+
 Design: [`../docs/btext-architecture.md`](../docs/btext-architecture.md).
 Decisions: [`DECISIONS.md`](DECISIONS.md). Ecosystem context:
 [`../docs/ecosystem-architecture.md`](../docs/ecosystem-architecture.md)
