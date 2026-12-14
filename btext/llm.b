@@ -92,6 +92,28 @@ def rope($x, $cos, $sin) {
                   bt.mul($rot, bt.tensor($sin, false)));
 }
 
+
+// ── skeleton construction ───────────────────────────────────────────────
+// Building a model allocates and randomly initialises every weight. A loader
+// that is about to replace most of them with packed int8/int4 would briefly
+// hold a full f32 model (~2 GB for Qwen2.5-0.5B). In skeleton mode the layers
+// are created with 1-element placeholders that remember their real shapes, so
+// nothing large exists until a real tensor is loaded into it.
+$_SK = {"on": false};     // a dict, because assigning a plain global inside a function does not propagate
+def _lin($in, $out, $bias) {
+    if ($_SK["on"]) {
+        $l = nn.Linear(1, 1, $bias);
+        $l.in_features = $in;
+        $l.out_features = $out;
+        return $l;
+    }
+    return nn.Linear($in, $out, $bias);
+}
+def _embed($vocab, $d) {
+    if ($_SK["on"]) { return nn.Embedding(1, 1, null); }
+    return nn.Embedding($vocab, $d, null);
+}
+
 // ── RMSNorm ─────────────────────────────────────────────────────────────
 // y = x / sqrt(mean(x^2) + eps) * weight. No mean subtraction and no bias:
 // that is the whole difference from LayerNorm.
@@ -115,9 +137,9 @@ def RMSNorm($n, $eps) { return new _RMSNorm($n, $eps); }
 class _SwiGLU extends Module {
     def init($d_model, $d_ff) {
         super();
-        this.add("gate_proj", nn.Linear($d_model, $d_ff, false));
-        this.add("up_proj", nn.Linear($d_model, $d_ff, false));
-        this.add("down_proj", nn.Linear($d_ff, $d_model, false));
+        this.add("gate_proj", _lin($d_model, $d_ff, false));
+        this.add("up_proj", _lin($d_model, $d_ff, false));
+        this.add("down_proj", _lin($d_ff, $d_model, false));
     }
     def forward($x) {
         $g = this.get("gate_proj").forward($x);
@@ -153,10 +175,10 @@ class _CausalMHA extends Module {
         this.rope_base = $rope_base;
         this.group = floor($n_heads / $n_kv_heads);
         this.scale = 1.0 / nd_get(nd_sqrt(nd_full([1], $head_dim + 0.0, null), null), [0]);
-        this.add("q_proj", nn.Linear($d_model, $n_heads * $head_dim, $qkv_bias));
-        this.add("k_proj", nn.Linear($d_model, $n_kv_heads * $head_dim, $qkv_bias));
-        this.add("v_proj", nn.Linear($d_model, $n_kv_heads * $head_dim, $qkv_bias));
-        this.add("o_proj", nn.Linear($n_heads * $head_dim, $d_model, false));
+        this.add("q_proj", _lin($d_model, $n_heads * $head_dim, $qkv_bias));
+        this.add("k_proj", _lin($d_model, $n_kv_heads * $head_dim, $qkv_bias));
+        this.add("v_proj", _lin($d_model, $n_kv_heads * $head_dim, $qkv_bias));
+        this.add("o_proj", _lin($n_heads * $head_dim, $d_model, false));
     }
 
     // x: Tensor [T, d_model]. cache: a layer cache or null (no caching).
@@ -265,7 +287,10 @@ class _QwenLM extends Module {
     def init($cfg) {
         super();
         this.cfg = $cfg;
-        this.add("embed", nn.Embedding($cfg["vocab_size"], $cfg["d_model"], null));
+        this.qhead = null;      // packed tied head, set by quantize_model
+        this._skip = {};        // HF names already supplied in quantized form
+        this.skeleton = false;  // true: weights are placeholders, shapes are not checked on load
+        this.add("embed", _embed($cfg["vocab_size"], $cfg["d_model"]));
         $i = 0;
         while ($i < $cfg["n_layers"]) {
             this.add("layers." + str($i), QwenDecoderBlock($cfg));
@@ -273,7 +298,7 @@ class _QwenLM extends Module {
         }
         this.add("norm", RMSNorm($cfg["d_model"], $cfg["rms_eps"]));
         if (!$cfg["tie_embeddings"]) {
-            this.add("lm_head", nn.Linear($cfg["d_model"], $cfg["vocab_size"], false));
+            this.add("lm_head", _lin($cfg["d_model"], $cfg["vocab_size"], false));
         }
     }
 
@@ -310,7 +335,10 @@ class _QwenLM extends Module {
             $x = bt.index_select($x, 0, [$T - 1]);
         }
         $logits = null;
-        if (this.cfg["tie_embeddings"]) {
+        if (this.qhead != null) {
+            $qh = this.qhead;
+            $logits = bt._mk(qt_matmul($x.data, $qh), [$x], "qhead", def($gr) { return [qt_matmul_t($gr, $qh)]; });
+        } else if (this.cfg["tie_embeddings"]) {
             // logits^T = E @ x^T. Written this way round so the 151936 x d embedding
             // table is the left operand as stored; x @ E^T makes numba build a
             // transposed working copy of the table (1.09 GB at Qwen2.5-0.5B's size).
@@ -358,18 +386,29 @@ class _QwenLM extends Module {
         return this;
     }
     def _put($sd, $name, $param, $transpose, $dt) {
+        if (this._skip[$name] != null) { return null; }
         $src = $sd[$name];
         if ($src == null) { throw "btext.load_hf: the checkpoint has no tensor '" + $name + "'"; }
         if ($transpose) { $src = nd_ascontiguous(nd_transpose($src, null)); }
         $want = $param.shape();
         $got = nd_shape($src);
-        if (str($want) != str($got)) {
+        if (!this.skeleton && str($want) != str($got)) {
             throw "btext.load_hf: '" + $name + "' has shape " + str($got) + " but the model wants " + str($want);
         }
         $param.data = nd_astype($src, $dt);
     }
 }
 def QwenLM($cfg) { return new _QwenLM($cfg); }
+
+// A model whose weights are placeholders until load_hf / a loader fills them in.
+// Every tensor must then be supplied (or installed packed) before use.
+def QwenLMSkeleton($cfg) {
+    $_SK["on"] = true;
+    $m = new _QwenLM($cfg);
+    $_SK["on"] = false;
+    $m.skeleton = true;
+    return $m;
+}
 
 // Freeze every parameter of a module (no gradients are tracked for them).
 def freeze($module) {

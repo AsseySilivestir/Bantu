@@ -1056,3 +1056,41 @@ The doc row is corrected, with the four names called out rather than quietly
 deleted: a surface that *shrank* in a document is worth a sentence, because
 anyone who read the old row and wrote code against it deserves to find out why
 it does not bind.
+
+### N43 — quantized weights are an opaque handle, and N21 (no GPU) is not reversed
+
+BANTU-LLM / SPEC / 001 asks for int4/int8 matmul (WP1.5) and a GPU backend
+(WP2.1). They are different decisions and this entry records only the first.
+
+**Done: the `qt_` family** (`quant_native.hpp`, compiled into the numba TU like
+`tree_`). A packed weight is an opaque `qmat` handle, for the reason K1 gave for
+`treebins`: numba's `DType` has no `i8`/`u4`, and int64 storage would cost eight
+bytes where one (or half) is the point. The layout is ggml's Q8_0 / Q4_0 — groups
+of 32 along the input dimension, one f32 scale each, nibbles packed low/high —
+so a GGUF tensor's blocks load without conversion (`qt_from_blocks`).
+
+*The accumulator cannot wrap.* Activations are quantized per group of 32 to
+int8; a group's dot product is at most 32 · 127 · 127 = 516,128, and groups are
+summed in float. The overflow test in `tests/btext_gguf_test.b` drives full-scale
+inputs through and checks the exact answer, but the guarantee is arithmetic, not
+empirical, and no saturation logic exists to be wrong.
+
+*Threading follows N25.* Output columns are split into chunks of 64 whose
+boundaries depend on N alone; each output element is written by one chunk. The
+result is bit-identical at 1 and 4 threads (tested).
+
+*Backward is a straight-through estimator.* `qt_matmul_t(g, W)` is `g @ W` with
+W dequantized: the activation rounding in the forward pass is treated as the
+identity. That makes a frozen quantized layer differentiable in x, which is what
+LoRA-over-quantized-base needs. A finite-difference gradcheck of the forward is
+NOT a valid test of it (the forward is piecewise constant in x), so the test
+compares against the dequantized product instead.
+
+*No SIMD intrinsics.* The loops are plain C++ for the compiler to vectorize. No
+AVX-512 VNNI / SDOT path exists, and no "≥ 4× fp32" claim is made; docs/btext.md
+reports what was measured.
+
+**Not done: N21 stands.** There is no CUDA backend. This sandbox has no GPU and
+no `nvcc`, so a kernel could not be built or run, and untested GPU code is worse
+than none: it would ship a capability flag that a test never exercised. The
+reversal the spec argues for remains a decision for whoever has the hardware.

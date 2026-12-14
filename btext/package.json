@@ -1,12 +1,30 @@
 {
   "name": "btext",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "bantu": ">=1.4.0",
   "main": "llm.b",
   "license": "MIT",
-  "description": "Run and LoRA-fine-tune Qwen2-family decoder LLMs in Bantu: safetensors reader/writer, byte-level BPE tokenizer with the Qwen2 pre-tokenizer and chat template, grouped-query attention with RoPE and a KV cache, RMSNorm, SwiGLU, generation, LoRA adapters, and an SFT trainer. CPU only.",
-  "dependencies": { "numba": "1.0.0", "btorch": "1.0.0" },
-  "files": ["llm.b", "tokenizer.b", "safetensors.b", "generate.b", "lora.b", "sft.b", "chat.b"],
+  "description": "Run and LoRA-fine-tune Qwen2-family decoder LLMs in Bantu: safetensors reader/writer, byte-level BPE tokenizer with the Qwen2 pre-tokenizer and chat template, grouped-query attention with RoPE and a KV cache, RMSNorm, SwiGLU, generation, LoRA adapters, and an SFT trainer. CPU only. Reads GGUF and runs int8/int4 packed weights through native qt_ kernels.",
+  "dependencies": {
+    "numba": "1.0.0",
+    "btorch": "1.0.0"
+  },
+  "files": [
+    "llm.b",
+    "tokenizer.b",
+    "safetensors.b",
+    "gguf.b",
+    "quant.b",
+    "generate.b",
+    "lora.b",
+    "sft.b",
+    "chat.b"
+  ],
   "docs": "docs/btext.md",
-  "tests": ["tests/btext_llm_test.b", "tests/btext_tokenizer_test.b", "tests/btext_lora_test.b"]
+  "tests": [
+    "tests/btext_llm_test.b",
+    "tests/btext_tokenizer_test.b",
+    "tests/btext_lora_test.b",
+    "tests/btext_gguf_test.b"
+  ]
 }

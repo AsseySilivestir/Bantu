@@ -11,9 +11,8 @@
 //  dtype), and I64/I32/I16/I8/U8 (returned as i64). Anything else raises BY
 //  NAME at load time rather than loading a wrong answer.
 //
-//  Memory: the whole file is read into one string (Bantu has no seek), so a
-//  single shard must fit in RAM alongside its decoded tensors. Hugging Face
-//  shards at ~5 GB, and Qwen2.5-0.5B is a single ~1 GB file.
+//  Memory: tensors are read one at a time by byte range (qt_read_range), so the
+//  file is never held whole; one raw tensor is in memory at once.
 // ════════════════════════════════════════════════════════════════════════
 
 $ST_CHUNK = 4000000;
@@ -94,19 +93,21 @@ def _decode($raw, $dtype_name, $shape, $out_dtype, $who) {
     return nd_reshape($flat, $shape);
 }
 
-def _header($raw, $path) {
-    if (len($raw) < 8) { throw "btext.safetensors: '" + $path + "' is too short to be a safetensors file"; }
-    $hn = nd_get(nd_frombytes(substr($raw, 0, 8), "u64le", null), [0]);
-    if ($hn <= 0 || 8 + $hn > len($raw)) {
-        throw "btext.safetensors: '" + $path + "' has an impossible header length " + str($hn);
+// Header via two small ranged reads; tensors are read one at a time by range,
+// so the file is never held whole in memory (peak = the decoded tensors plus
+// the single largest raw tensor).
+def _header($path) {
+    $first = qt_read_range($path, 0, 8);
+    $hn = nd_get(nd_frombytes($first, "u64le", null), [0]);
+    if ($hn <= 0 || $hn > 100000000) {
+        throw "btext.safetensors: '" + $path + "' has an impossible header length " + str($hn) + " (not a safetensors file?)";
     }
-    return {"meta": json.parse(substr($raw, 8, $hn)), "base": 8 + $hn};
+    return {"meta": json.parse(qt_read_range($path, 8, $hn)), "base": 8 + $hn};
 }
 
-// Header only: name -> {"dtype", "shape"}. Reads the file once.
+// Header only: name -> {"dtype", "shape"}.
 def safetensors_info($path) {
-    $raw = readfile($path, "rb");
-    $h = _header($raw, $path);
+    $h = _header($path);
     $out = {};
     for $name, $t in $h["meta"].items() {
         if ($name != "__metadata__") { $out[$name] = {"dtype": $t["dtype"], "shape": $t["shape"]}; }
@@ -118,17 +119,14 @@ def safetensors_info($path) {
 def load_safetensors($path, $dtype) {
     $dt = $dtype;
     if ($dt == null) { $dt = "f32"; }
-    $raw = readfile($path, "rb");
-    $h = _header($raw, $path);
+    $h = _header($path);
     $out = {};
     for $name, $t in $h["meta"].items() {
         if ($name == "__metadata__") { continue; }
         $b = $t["data_offsets"][0];
         $e = $t["data_offsets"][1];
-        if ($b < 0 || $e < $b || $h["base"] + $e > len($raw)) {
-            throw "btext.safetensors: tensor '" + $name + "' points outside the file";
-        }
-        $out[$name] = _decode(substr($raw, $h["base"] + $b, $e - $b), $t["dtype"], $t["shape"], $dt, $name);
+        if ($b < 0 || $e < $b) { throw "btext.safetensors: tensor '" + $name + "' has bad data offsets"; }
+        $out[$name] = _decode(qt_read_range($path, $h["base"] + $b, $e - $b), $t["dtype"], $t["shape"], $dt, $name);
     }
     return $out;
 }

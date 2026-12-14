@@ -21,6 +21,7 @@
 #include "ndarray_linalg_reg.hpp"
 #include "ndarray_dispatch.hpp"
 #include "tree_native.hpp"      // the tree_ family (bkit K7)
+#include "quant_native.hpp"     // the qt_ family (int8/int4 weights, GGUF blocks)
 
 namespace numba {
 
@@ -1352,6 +1353,7 @@ void registerBuiltins(const DefineFn& rawDefine) {
     // unit, because every kernel reads an NdArray's raw storage and this is the
     // one TU built at -O3 -- which the histogram loop is the reason for.
     tree::registerTreeBuiltins(define);
+    quant::registerQuantBuiltins(define);   // qt_: quantized matmul + GGUF decoders
 }
 
 // A scalar, a nested list or an array all become an array, so `nd_add($a, 2)`

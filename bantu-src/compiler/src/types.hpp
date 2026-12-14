@@ -508,6 +508,7 @@ public:
             { "webpush_",  "Web Push"               },
             { "gc_",       "the collector"          },
             { "tree_",     "bkit (decision trees)"  },
+            { "qt_",       "btext (quantized weights)" },
         };
         std::string msg = "Undefined variable: " + name;
         for (const auto& fam : kNativeFamilies) {

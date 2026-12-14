@@ -23,7 +23,7 @@ class _LoRALinear extends Module {
         $out = $base.out_features;
         if ($rank > 0) {
             this.scale = $alpha / $rank;
-            $dt = nd_dtype($base.param("weight").data);
+            $dt = bt.get_default_dtype();
             this.register("lora_A", bt.tensor(nd_astype(nn.kaiming_uniform([$in, $rank], $in), $dt), true));
             this.register("lora_B", bt.tensor(nd_astype(nd_full([$rank, $out], 0.0, null), $dt), true));
         }
@@ -36,6 +36,10 @@ class _LoRALinear extends Module {
     }
     // Fold the update into the base weight; returns the plain Linear.
     def merge() {
+        if (this.base.has_bias != null) {   // only QuantizedLinear has this attribute
+            throw "btext.LoRALinear.merge: the base layer is quantized and cannot absorb an adapter; "
+                + "keep the adapter separate, or merge into a dequantized model and re-quantize";
+        }
         if (this.rank > 0) {
             $w = this.base.param("weight");
             $upd = nd_multiply(nd_matmul(this.param("lora_A").data, this.param("lora_B").data, null), this.scale, null);
