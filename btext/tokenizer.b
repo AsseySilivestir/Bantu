@@ -149,16 +149,24 @@ class _Tokenizer {
             if ($merges[$i] != "") { this.rank[$merges[$i]] = $i; }
             $i = $i + 1;
         }
+        // NOTE: iterate with keys(), never $vocab.items(): a dict KEY shadows a dict METHOD of the
+        // same name in Bantu, and Qwen's vocabulary really does contain tokens named "items",
+        // "keys" and "values" (this crashed on the real model before it was caught).
         this.id2tok = {};
-        for $t, $id in $vocab.items() { this.id2tok[str($id)] = $t; }
+        $vk = keys($vocab);
+        $vi = 0;
+        while ($vi < len($vk)) { this.id2tok[str($vocab[$vk[$vi]])] = $vk[$vi]; $vi = $vi + 1; }
         this.special = {};                   // literal -> id
         this.special_list = [];
         this.id2special = {};
         if ($special != null) {
-            for $t, $id in $special.items() {
-                this.special[$t] = $id;
-                this.id2special[str($id)] = $t;
-                push(this.special_list, $t);
+            $sk = keys($special);
+            $si = 0;
+            while ($si < len($sk)) {
+                this.special[$sk[$si]] = $special[$sk[$si]];
+                this.id2special[str($special[$sk[$si]])] = $sk[$si];
+                push(this.special_list, $sk[$si]);
+                $si = $si + 1;
             }
         }
         this.cache = {};

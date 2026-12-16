@@ -105,6 +105,24 @@ try { $t.decode([999999]); } catch ($e) { $threw = true; }
 ok($threw, "decoding an unknown id raises by name");
 
 print("");
+print("-- a vocabulary whose tokens are named like dict methods --");
+// Qwen's real vocabulary has tokens "items", "keys" and "values". In Bantu a dict key shadows a
+// dict method of the same name, which crashed the tokenizer's constructor on the real model.
+$bv = {};
+$tb = tk._byte_tables();
+$bi = 0;
+while ($bi < 256) { $bv[$tb["b2u"][$bi]] = $bi; $bi = $bi + 1; }
+$bv["items"] = 256;
+$bv["keys"] = 257;
+$bv["values"] = 258;
+$bv["<|im_end|>"] = 259;
+$made = null;
+$bthrew = false;
+try { $made = new _Tokenizer($bv, [], {"<|im_end|>": 259}); } catch ($e) { $bthrew = true; }
+ok(!$bthrew, "a tokenizer whose vocabulary contains 'items', 'keys' and 'values' constructs");
+ok($made != null && $made.decode($made.encode("items keys values<|im_end|>")) == "items keys values<|im_end|>", "and round-trips text containing them");
+
+print("");
 print("-- speed --");
 $text = "";
 $j = 0;
