@@ -46,19 +46,21 @@ jobs:
           ./bantu.exe --version || true
 
       - name: btext test suites (on Windows)
-        shell: bash
+        shell: bash {0}
         run: |
           fail=0
-          for t in btext_llm_test btext_tokenizer_test btext_lora_test btext_gguf_test btext_ooc_test; do
-            echo "=== $t"
-            ./bantu.exe run tests/$t.b --quiet > "$t.log" 2>&1 || true
-            tail -n 4 "$t.log"
-            grep -q "RESULT: ALL GREEN" "$t.log" || { echo "::error title=$t::not green"; fail=1; }
-          done
           summary=""
           for t in btext_llm_test btext_tokenizer_test btext_lora_test btext_gguf_test btext_ooc_test; do
-            summary="$summary$t: $(grep -E 'PASS:' $t.log | tail -n1 | tr -s ' ')%0A"
-            grep -E "^  FAIL" $t.log | head -n 8 | while read -r l; do echo "::warning title=$t::$l"; done
+            ./bantu.exe run tests/$t.b --quiet > "$t.log" 2>&1
+            res=$(grep -E "PASS:" "$t.log" | tail -n1 | tr -s ' ')
+            summary="$summary$t:${res:- NO RESULT}%0A"
+            if ! grep -q "RESULT: ALL GREEN" "$t.log"; then
+              fail=1
+              echo "::error title=$t::not green"
+              # the first few lines that explain why
+              grep -E "FAIL|FATAL|rror" "$t.log" | head -n 6 | sed 's/%/%25/g' | while IFS= read -r l; do echo "::warning title=$t detail::${l:0:400}"; done
+              tail -n 3 "$t.log" | sed 's/%/%25/g' | while IFS= read -r l; do echo "::warning title=$t tail::${l:0:400}"; done
+            fi
           done
           echo "::notice title=suites::$summary"
           exit $fail

@@ -58,8 +58,8 @@ raises(def() { return st.load_safetensors($FX + "tiny.config.json", "f32"); }, "
 
 // round trip through the writer
 $w = {"a": nd([[1.5, -2.0], [0.25, 8.0]], "f64"), "b": nd([3.0], "f64")};
-st.save_safetensors("/tmp/btext_rt.safetensors", $w, null);
-$back = st.load_safetensors("/tmp/btext_rt.safetensors", "f64");
+st.save_safetensors("btext_test_tmp_rt.safetensors", $w, null);
+$back = st.load_safetensors("btext_test_tmp_rt.safetensors", "f64");
 ok(maxdiff($back["a"], $w["a"]) == 0 && maxdiff($back["b"], $w["b"]) == 0, "save then load round-trips exactly (values exact in f32)");
 
 // ── 2. RMSNorm, RoPE ────────────────────────────────────────────────────

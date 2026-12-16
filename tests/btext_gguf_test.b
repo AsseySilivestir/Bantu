@@ -151,8 +151,8 @@ ok(contains($m2, "not supported"), "  ...by name");
 raises(def() { return qt_dequant_gguf("abc", 0, 1); }, "a byte count that does not match the element count raises");
 raises(def() { return gg.gguf_open($FX + "tiny.config.json"); }, "a file that is not GGUF raises");
 $raw = readfile($FX + "gq.q8_0.gguf", "rb");
-writefile("/tmp/btext_trunc.gguf", substr($raw, 0, 700), "wb");
-$m3 = raises(def() { return gg.gguf_open("/tmp/btext_trunc.gguf"); }, "a truncated GGUF raises");
+writefile("btext_test_tmp_trunc.gguf", substr($raw, 0, 700), "wb");
+$m3 = raises(def() { return gg.gguf_open("btext_test_tmp_trunc.gguf"); }, "a truncated GGUF raises");
 ok(contains($m3, "truncated"), "  ...and says so");
 raises(def() { return qt_read_range($FX + "gq.q8_0.gguf", 10, 100000000); }, "reading past the end of a file raises");
 

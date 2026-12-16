@@ -126,18 +126,18 @@ ok(len($g5["ids"]) == 3 && $g5["stop"] == "length", "max_tokens bounds the outpu
 
 print("");
 print("-- adapter files --");
-$bytes = lora.save_lora($m, "/tmp/btext_adapter.safetensors");
+$bytes = lora.save_lora($m, "btext_test_tmp_adapter.safetensors");
 print("        adapter file: " + str($bytes) + " bytes");
 $m2 = freshModel();
 lora.lora_wrap($m2, 8, 16.0, true);
-lora.load_lora($m2, "/tmp/btext_adapter.safetensors");
+lora.load_lora($m2, "btext_test_tmp_adapter.safetensors");
 $a = $m.forward($IDS, null, 0, false)["logits"].data;
 $b = $m2.forward($IDS, null, 0, false)["logits"].data;
 ok(maxdiff($a, $b) < 0.0001, "a saved adapter, loaded into a fresh base model, gives the same logits (to F32 precision)");
 $m3 = freshModel();
 lora.lora_wrap($m3, 4, 16.0, true);
 $threw = false;
-try { lora.load_lora($m3, "/tmp/btext_adapter.safetensors"); } catch ($e) { $threw = true; }
+try { lora.load_lora($m3, "btext_test_tmp_adapter.safetensors"); } catch ($e) { $threw = true; }
 ok($threw, "loading an adapter of the wrong rank raises by name");
 
 print("");
