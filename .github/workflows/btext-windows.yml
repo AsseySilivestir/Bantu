@@ -1,0 +1,145 @@
+name: btext-windows
+
+# Builds bantu.exe natively on Windows, runs the btext test suites, builds the
+# "Qwen Chat (Bantu)" installer, installs it silently (which downloads the real
+# Qwen2.5-0.5B-Instruct GGUF with curl), runs the installed app against the real
+# model, and publishes Qwen-Chat-Setup.exe as a pre-release.
+
+on:
+  push:
+    branches: [btext-llm]
+    paths:
+      - "btext/**"
+      - "btorch/**"
+      - "numba/**"
+      - "bantu-src/**"
+      - "windows/**"
+      - "tests/btext_*.b"
+      - ".github/workflows/btext-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install sqlite3 + curl (vcpkg)
+        shell: bash
+        run: vcpkg install sqlite3:x64-windows-static curl:x64-windows-static
+
+      - name: Build bantu.exe
+        shell: bash
+        run: |
+          cmake -S bantu-src/compiler -B build \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          bin="$(find build -name bantu.exe | head -n1)"
+          echo "Found: $bin"
+          cp "$bin" bantu.exe
+          ./bantu.exe --version || true
+
+      - name: btext test suites (on Windows)
+        shell: bash
+        run: |
+          fail=0
+          for t in btext_llm_test btext_tokenizer_test btext_lora_test btext_gguf_test btext_ooc_test; do
+            echo "=== $t"
+            ./bantu.exe run tests/$t.b --quiet > "$t.log" 2>&1 || true
+            tail -n 4 "$t.log"
+            grep -q "RESULT: ALL GREEN" "$t.log" || { echo "::error title=$t::not green"; fail=1; }
+          done
+          summary=""
+          for t in btext_llm_test btext_tokenizer_test btext_lora_test btext_gguf_test btext_ooc_test; do
+            summary="$summary$t: $(grep -E 'PASS:' $t.log | tail -n1 | tr -s ' ')%0A"
+            grep -E "^  FAIL" $t.log | head -n 8 | while read -r l; do echo "::warning title=$t::$l"; done
+          done
+          echo "::notice title=suites::$summary"
+          exit $fail
+
+      - name: Stage the installer
+        shell: bash
+        run: |
+          mkdir stage
+          cp bantu.exe stage/
+          cp windows/qwen-chat/* stage/
+          cp -r btext btorch numba stage/
+          rm -f stage/btext/package.json
+          ls stage
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build the installer
+        shell: pwsh
+        working-directory: stage
+        run: |
+          makensis /DVERSION=1.0.${{ github.run_number }} installer.nsi
+          Get-Item Qwen-Chat-Setup.exe | Format-List Name, Length
+
+      - name: Install silently (downloads the real model with curl)
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\QwenChat"
+          $p = Start-Process -FilePath "$PWD\stage\Qwen-Chat-Setup.exe" -ArgumentList "/S","/D=$dir" -Wait -PassThru
+          "installer exit code: $($p.ExitCode)"
+          Get-ChildItem $dir | Format-Table Name, Length
+          $m = "$dir\models\qwen2.5-0.5b-instruct-q4_0.gguf"
+          if (-not (Test-Path $m)) { Write-Output "::error title=install::the installer did not leave the model file"; exit 1 }
+          "model size: $((Get-Item $m).Length) bytes"
+          "QWEN_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run the INSTALLED app on the real model
+        shell: pwsh
+        run: |
+          $dir = $env:QWEN_DIR
+          $env:BTEXT_MODEL = "$dir\models\qwen2.5-0.5b-instruct-q4_0.gguf"
+          $env:BTEXT_MAX_TOKENS = "24"
+          $report = ""
+          $bad = $false
+          foreach ($mode in @("resident", "stream")) {
+            $env:BTEXT_MODE = $mode
+            $env:BTEXT_PROMPT = "What is the capital of France? Answer in one word."
+            $out = (& "$dir\bantu.exe" run "$dir\btext\app.b" --quiet 2>&1 | Out-String)
+            Write-Output "---- $mode ----"; Write-Output $out
+            $report += "[$mode] " + ($out -replace "`r?`n", " | ") + "%0A"
+            if ($out -notmatch "Paris") { $bad = $true; Write-Output "::warning title=$mode::no 'Paris' in the answer" }
+          }
+          # the interactive loop, driven through stdin
+          Remove-Item Env:BTEXT_PROMPT
+          $env:BTEXT_MODE = "resident"
+          $env:BTEXT_MAX_TOKENS = "16"
+          $chat = ("Say hello in one short sentence.`n/exit`n" | & "$dir\bantu.exe" run "$dir\btext\app.b" --quiet 2>&1 | Out-String)
+          Write-Output "---- interactive ----"; Write-Output $chat
+          $report += "[chat] " + ($chat -replace "`r?`n", " | ")
+          if ($chat -notmatch "Bye\.") { $bad = $true; Write-Output "::warning title=chat::the chat loop did not reach /exit" }
+          Write-Output "::notice title=real-model::$report"
+          if ($bad) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qwen-Chat-Setup
+          path: |
+            stage/Qwen-Chat-Setup.exe
+            bantu.exe
+
+      - name: Publish the installer as a pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="qwen-chat-win-${{ github.run_number }}"
+          gh release create "$tag" stage/Qwen-Chat-Setup.exe bantu.exe \
+            --prerelease --target "${{ github.sha }}" \
+            --title "Qwen Chat (Bantu) for Windows - build ${{ github.run_number }}" \
+            --notes "Qwen-Chat-Setup.exe installs per-user (no admin), downloads Qwen2.5-0.5B-Instruct (Q4_0 GGUF, ~400 MB) with curl, and adds a Start-menu shortcut. bantu.exe is the interpreter alone. Built and tested on a Windows runner; see the workflow run for the test results."
+          echo "::notice title=release::https://github.com/${{ github.repository }}/releases/tag/$tag"

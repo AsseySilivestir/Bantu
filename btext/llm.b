@@ -288,6 +288,7 @@ class _QwenLM extends Module {
         super();
         this.cfg = $cfg;
         this.qhead = null;      // packed tied head, set by quantize_model
+        this.shead = null;      // streamed tied head {path, offset, type, K, N, block, direct}, set by load_gguf_stream
         this._skip = {};        // HF names already supplied in quantized form
         this.skeleton = false;  // true: weights are placeholders, shapes are not checked on load
         this.add("embed", _embed($cfg["vocab_size"], $cfg["d_model"]));
@@ -335,7 +336,10 @@ class _QwenLM extends Module {
             $x = bt.index_select($x, 0, [$T - 1]);
         }
         $logits = null;
-        if (this.qhead != null) {
+        if (this.shead != null) {
+            $sh = this.shead;
+            $logits = bt.tensor(qt_stream_matmul($x.data, $sh["path"], $sh["offset"], $sh["type"], $sh["K"], $sh["N"], $sh["block"], $sh["direct"]), false);
+        } else if (this.qhead != null) {
             $qh = this.qhead;
             $logits = bt._mk(qt_matmul($x.data, $qh), [$x], "qhead", def($gr) { return [qt_matmul_t($gr, $qh)]; });
         } else if (this.cfg["tie_embeddings"]) {
@@ -416,4 +420,26 @@ def freeze($module) {
     $i = 0;
     while ($i < len($ps)) { $ps[$i].requires_grad = false; $i = $i + 1; }
     return $module;
+}
+
+// Keep only the first $n positions of a model cache (what a speculative round
+// does with the draft tokens the target rejected).
+def cache_truncate($cache, $n) {
+    $i = 0;
+    while ($i < len($cache)) {
+        $lc = $cache[$i];
+        if ($lc["len"] > $n) {
+            $g = 0;
+            while ($g < len($lc["k"])) {
+                if ($lc["k"][$g] != null) {
+                    $lc["k"][$g] = nd_ascontiguous(nd_slice($lc["k"][$g], [[0, $n, 1]]));
+                    $lc["v"][$g] = nd_ascontiguous(nd_slice($lc["v"][$g], [[0, $n, 1]]));
+                }
+                $g = $g + 1;
+            }
+            $lc["len"] = $n;
+        }
+        $i = $i + 1;
+    }
+    return $cache;
 }

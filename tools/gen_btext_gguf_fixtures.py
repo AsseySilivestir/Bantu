@@ -121,3 +121,29 @@ for nm, qt, blk in (("kq4", QT.Q4_K, 144), ("kq6", QT.Q6_K, 210)):
 wr.write_header_to_file(); wr.write_kv_data_to_file(); wr.write_tensors_to_file(); wr.close()
 json.dump(exp, open(f"{OUT}/kq.expected.json", "w"))
 print("kq ok")
+
+
+# ── app.q8_0.gguf: a random tiny model that carries a real byte-level tokenizer, so
+#    btext/app.b can be exercised end to end (the replies are noise; the plumbing is real) ──
+def write_app_model():
+    vocab = json.load(open(f"{OUT}/tok.vocab.json"))
+    toks = [None] * len(vocab)
+    for t, i in vocab.items(): toks[i] = t
+    merges = [l.rstrip("\n") for l in open(f"{OUT}/tok.merges.txt") if l.strip() and not l.startswith("#")]
+    V2, D2, FF2 = len(toks), 64, 96
+    r = np.random.default_rng(7); w = gguf.GGUFWriter(f"{OUT}/app.q8_0.gguf", "qwen2")
+    w.add_block_count(2); w.add_embedding_length(D2); w.add_feed_forward_length(FF2)
+    w.add_head_count(4); w.add_head_count_kv(2); w.add_layer_norm_rms_eps(1e-6); w.add_rope_freq_base(10000.0); w.add_context_length(512)
+    w.add_token_list(toks); w.add_token_merges(merges)
+    def mat(n, a, b): w.add_tensor(n, quantize((r.standard_normal((a, b)) * 0.3).astype(np.float32), QT.Q8_0), raw_dtype=QT.Q8_0)
+    def vec(n, m, base=0.0): w.add_tensor(n, (base + r.standard_normal(m) * 0.05).astype(np.float32))
+    mat("token_embd.weight", V2, D2); vec("output_norm.weight", D2, 1.0)
+    for i in range(2):
+        p = f"blk.{i}."
+        vec(p + "attn_norm.weight", D2, 1.0); vec(p + "ffn_norm.weight", D2, 1.0)
+        mat(p + "attn_q.weight", 64, D2); vec(p + "attn_q.bias", 64); mat(p + "attn_k.weight", 32, D2); vec(p + "attn_k.bias", 32)
+        mat(p + "attn_v.weight", 32, D2); vec(p + "attn_v.bias", 32); mat(p + "attn_output.weight", D2, 64)
+        mat(p + "ffn_gate.weight", FF2, D2); mat(p + "ffn_up.weight", FF2, D2); mat(p + "ffn_down.weight", D2, FF2)
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+    print("app model", V2, "tokens")
+write_app_model()

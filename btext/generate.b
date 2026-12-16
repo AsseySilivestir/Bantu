@@ -55,7 +55,8 @@ def sample_token($logits, $opts) {
 }
 
 // Generate from token ids. Returns {"ids": generated ids, "stop": reason}.
-// opts: max_tokens (64), temperature, top_k, top_p, seed, stop_ids (list).
+// opts: max_tokens (64), temperature, top_k, top_p, seed, stop_ids (list),
+//       on_token (function(id, all_ids_so_far), called after each new token).
 def generate_ids($model, $prompt_ids, $opts) {
     $max = $opts["max_tokens"];
     if ($max == null) { $max = 64; }
@@ -77,6 +78,7 @@ def generate_ids($model, $prompt_ids, $opts) {
             while ($k < len($stops)) { if ($stops[$k] == $next) { $hit = true; } $k = $k + 1; }
             if ($hit) { $reason = "stop"; break; }
             push($out, $next);
+            if ($opts["on_token"] != null) { $opts["on_token"]($next, $out); }
             $r = $model.forward([$next], $cache, $pos, true);
             $cache = $r["cache"];
             $pos = $pos + 1;

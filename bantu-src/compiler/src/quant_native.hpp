@@ -40,7 +40,19 @@
 #include <string>
 #include <vector>
 #include <fstream>
+#include <iostream>
 #include <cstdio>
+#include <thread>
+#include <exception>
+#if defined(_WIN32)
+#include <malloc.h>
+#else
+#include <stdlib.h>
+#endif
+#if defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include "parallel.hpp"
 
 namespace numba {
@@ -352,87 +364,121 @@ inline Value kernel_bits(std::vector<Value> a) {
 }
 
 // ── GGUF block decoders ─────────────────────────────────────────────────────
-// qt_dequant_gguf(bytes, type_id, n_elements) -> f32 [n]. type ids are ggml's:
-// 0 F32, 1 F16, 2 Q4_0, 8 Q8_0, 12 Q4_K, 14 Q6_K, 30 BF16. Anything else raises.
+// ggml type ids: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 7 Q5_1, 8 Q8_0,
+// 12 Q4_K, 14 Q6_K, 30 BF16. Anything else raises by name.
+inline bool ggufGeom(size_t ty, size_t& per, size_t& blk) {
+    switch (ty) {
+        case 0:  per = 1;   blk = 4;   return true;
+        case 1:  per = 1;   blk = 2;   return true;
+        case 30: per = 1;   blk = 2;   return true;
+        case 2:  per = 32;  blk = 18;  return true;
+        case 3:  per = 32;  blk = 20;  return true;
+        case 6:  per = 32;  blk = 22;  return true;
+        case 7:  per = 32;  blk = 24;  return true;
+        case 8:  per = 32;  blk = 34;  return true;
+        case 12: per = 256; blk = 144; return true;
+        case 14: per = 256; blk = 210; return true;
+        default: return false;
+    }
+}
+[[noreturn]] inline void badGgufType(size_t ty, const char* who) {
+    throw std::runtime_error(std::string(who) + ": ggml type " + std::to_string(ty) +
+        " is not supported (F32=0 F16=1 Q4_0=2 Q4_1=3 Q5_0=6 Q5_1=7 Q8_0=8 Q4_K=12 Q6_K=14 BF16=30)");
+}
 inline void k4ScaleMin(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
     if (j < 4) { d = q[j] & 63; m = q[j + 4] & 63; }
     else { d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4); m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4); }
 }
+inline uint16_t rd16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+// One block of type `ty` at p -> `per` floats at y.
+inline void decodeBlock(size_t ty, const uint8_t* p, float* y) {
+    switch (ty) {
+    case 0: std::memcpy(y, p, 4); break;
+    case 1: y[0] = halfToFloat(rd16(p)); break;
+    case 30: { uint32_t u = (uint32_t)rd16(p) << 16; std::memcpy(y, &u, 4); break; }
+    case 2: {
+        const float d = halfToFloat(rd16(p));
+        for (int j = 0; j < 16; j++) { y[j] = ((int)(p[2 + j] & 0xF) - 8) * d; y[j + 16] = ((int)(p[2 + j] >> 4) - 8) * d; }
+        break; }
+    case 3: {
+        const float d = halfToFloat(rd16(p)), m = halfToFloat(rd16(p + 2));
+        for (int j = 0; j < 16; j++) { y[j] = (p[4 + j] & 0xF) * d + m; y[j + 16] = (p[4 + j] >> 4) * d + m; }
+        break; }
+    case 6: {
+        const float d = halfToFloat(rd16(p));
+        uint32_t qh; std::memcpy(&qh, p + 2, 4);
+        for (int j = 0; j < 16; j++) {
+            const int x0 = ((p[6 + j] & 0xF) | (int)(((qh >> j) << 4) & 0x10)) - 16;
+            const int x1 = ((p[6 + j] >> 4) | (int)((qh >> (j + 12)) & 0x10)) - 16;
+            y[j] = x0 * d; y[j + 16] = x1 * d;
+        }
+        break; }
+    case 7: {
+        const float d = halfToFloat(rd16(p)), m = halfToFloat(rd16(p + 2));
+        uint32_t qh; std::memcpy(&qh, p + 4, 4);
+        for (int j = 0; j < 16; j++) {
+            const int x0 = (p[8 + j] & 0xF) | (int)(((qh >> j) << 4) & 0x10);
+            const int x1 = (p[8 + j] >> 4) | (int)((qh >> (j + 12)) & 0x10);
+            y[j] = x0 * d + m; y[j + 16] = x1 * d + m;
+        }
+        break; }
+    case 8: {
+        const float d = halfToFloat(rd16(p));
+        for (int j = 0; j < 32; j++) y[j] = (float)(int8_t)p[2 + j] * d;
+        break; }
+    case 12: {
+        const float d = halfToFloat(rd16(p)), dmin = halfToFloat(rd16(p + 2));
+        const uint8_t* sc = p + 4; const uint8_t* qs = p + 16;
+        int is = 0; float* o = y;
+        for (int j = 0; j < 256; j += 64) {
+            uint8_t s1, m1, s2, m2;
+            k4ScaleMin(is, sc, s1, m1); k4ScaleMin(is + 1, sc, s2, m2);
+            const float d1 = d * s1, mm1 = dmin * m1, d2 = d * s2, mm2 = dmin * m2;
+            for (int l = 0; l < 32; l++) *o++ = d1 * (qs[l] & 0xF) - mm1;
+            for (int l = 0; l < 32; l++) *o++ = d2 * (qs[l] >> 4) - mm2;
+            qs += 32; is += 2;
+        }
+        break; }
+    case 14: {
+        const uint8_t* ql = p; const uint8_t* qh = p + 128; const int8_t* sc = (const int8_t*)(p + 192);
+        const float d = halfToFloat(rd16(p + 208));
+        float* o = y;
+        for (int h = 0; h < 2; h++) {
+            for (int l = 0; l < 32; l++) {
+                const int is = l / 16;
+                const int q1 = (int)((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                const int q2 = (int)((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                const int q3 = (int)((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+                const int q4 = (int)((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+                o[l]      = d * sc[is + 0] * q1;
+                o[l + 32] = d * sc[is + 2] * q2;
+                o[l + 64] = d * sc[is + 4] * q3;
+                o[l + 96] = d * sc[is + 6] * q4;
+            }
+            o += 128; ql += 64; qh += 32; sc += 8;
+        }
+        break; }
+    }
+}
+
+// qt_dequant_gguf(bytes, type_id, n_elements) -> f32 [n].
 inline Value kernel_dequant_gguf(std::vector<Value> a) {
     needQ(a, 3, "qt_dequant_gguf(bytes, type_id, n)");
     if (!a[0].isString()) throw std::runtime_error("qt_dequant_gguf: bytes must be a byte string");
     const std::string& raw = a[0].stringVal;
     const size_t ty = qIndex(a[1], "qt_dequant_gguf", "type_id"), n = qIndex(a[2], "qt_dequant_gguf", "n");
-    const uint8_t* p = (const uint8_t*)raw.data();
-    size_t blk = 0, per = 1;
-    switch (ty) {
-        case 0:  per = 1;   blk = 4;   break;
-        case 1:  per = 1;   blk = 2;   break;
-        case 30: per = 1;   blk = 2;   break;
-        case 2:  per = 32;  blk = 18;  break;
-        case 8:  per = 32;  blk = 34;  break;
-        case 12: per = 256; blk = 144; break;
-        case 14: per = 256; blk = 210; break;
-        default: throw std::runtime_error("qt_dequant_gguf: ggml type " + std::to_string(ty) +
-                     " is not supported (F32=0 F16=1 Q4_0=2 Q8_0=8 Q4_K=12 Q6_K=14 BF16=30)");
-    }
+    size_t per = 1, blk = 0;
+    if (!ggufGeom(ty, per, blk)) badGgufType(ty, "qt_dequant_gguf");
     if (n % per != 0) throw std::runtime_error("qt_dequant_gguf: " + std::to_string(n) + " elements is not a whole number of blocks");
     if (raw.size() != (n / per) * blk)
         throw std::runtime_error("qt_dequant_gguf: " + std::to_string(raw.size()) + " bytes, but " + std::to_string(n) +
             " elements of this type need " + std::to_string((n / per) * blk));
     ArrayPtr out = makeArray({n}, DType::F32, "qt_dequant_gguf", false);
     float* y = out->ptr<float>();
-    const size_t nb = n / per;
-    for (size_t b = 0; b < nb; b++, p += blk, y += per) {
-        switch (ty) {
-        case 0: std::memcpy(y, p, 4); break;
-        case 1: y[0] = halfToFloat((uint16_t)(p[0] | (p[1] << 8))); break;
-        case 30: { uint32_t u = (uint32_t)(p[0] | (p[1] << 8)) << 16; std::memcpy(y, &u, 4); break; }
-        case 2: {
-            const float d = halfToFloat((uint16_t)(p[0] | (p[1] << 8)));
-            for (int j = 0; j < 16; j++) { y[j] = ((int)(p[2 + j] & 0xF) - 8) * d; y[j + 16] = ((int)(p[2 + j] >> 4) - 8) * d; }
-            break; }
-        case 8: {
-            const float d = halfToFloat((uint16_t)(p[0] | (p[1] << 8)));
-            for (int j = 0; j < 32; j++) y[j] = (float)(int8_t)p[2 + j] * d;
-            break; }
-        case 12: {
-            const float d = halfToFloat((uint16_t)(p[0] | (p[1] << 8))), dmin = halfToFloat((uint16_t)(p[2] | (p[3] << 8)));
-            const uint8_t* sc = p + 4; const uint8_t* qs = p + 16;
-            int is = 0; float* o = y;
-            for (int j = 0; j < 256; j += 64) {
-                uint8_t s1, m1, s2, m2;
-                k4ScaleMin(is, sc, s1, m1); k4ScaleMin(is + 1, sc, s2, m2);
-                const float d1 = d * s1, mm1 = dmin * m1, d2 = d * s2, mm2 = dmin * m2;
-                for (int l = 0; l < 32; l++) *o++ = d1 * (qs[l] & 0xF) - mm1;
-                for (int l = 0; l < 32; l++) *o++ = d2 * (qs[l] >> 4) - mm2;
-                qs += 32; is += 2;
-            }
-            break; }
-        case 14: {
-            const uint8_t* ql = p; const uint8_t* qh = p + 128; const int8_t* sc = (const int8_t*)(p + 192);
-            const float d = halfToFloat((uint16_t)(p[208] | (p[209] << 8)));
-            float* o = y;
-            for (int h = 0; h < 2; h++) {
-                for (int l = 0; l < 32; l++) {
-                    const int is = l / 16;
-                    const int q1 = (int)((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
-                    const int q2 = (int)((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
-                    const int q3 = (int)((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
-                    const int q4 = (int)((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
-                    o[l]      = d * sc[is + 0] * q1;
-                    o[l + 32] = d * sc[is + 2] * q2;
-                    o[l + 64] = d * sc[is + 4] * q3;
-                    o[l + 96] = d * sc[is + 6] * q4;
-                }
-                o += 128; ql += 64; qh += 32; sc += 8;
-            }
-            break; }
-        }
-    }
+    const uint8_t* p = (const uint8_t*)raw.data();
+    for (size_t b = 0; b < n / per; b++, p += blk, y += per) decodeBlock(ty, p, y);
     return wrap(out);
 }
-
 
 // ── file access and the GGUF header ─────────────────────────────────────────
 // Bantu copies a string on every access, so a multi-megabyte GGUF header cannot
@@ -556,6 +602,246 @@ inline Value kernel_gguf_header(std::vector<Value> a) {
     return Value(o);
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+//  Out-of-core matmul: the weight matrix stays in the file.
+//
+//  qt_stream_matmul(x[M,K], path, offset, type, K, N, block_bytes?, direct?) -> [M,N]
+//
+//  y = x @ W^T where W is an [N, K] GGUF tensor of ggml type `type` starting at
+//  byte `offset` of `path`. W is split into row-blocks of at most `block_bytes`
+//  (default 4 MiB); two page-aligned buffers ping-pong, so block i+1 is read from
+//  disk while block i is multiplied. Peak memory is 2 buffers + x + y, however
+//  large W is (Golub & Van Loan block-row partitioning: the row-blocks of W are
+//  independent, so y is the stacked block products).
+//
+//  Arithmetic: Q8_0 / Q4_0 use exactly the int8 x int8 -> int32 group dot of
+//  qt_matmul, so a streamed result is BIT-IDENTICAL to the resident one. Every
+//  other type (F32 F16 BF16 Q4_1 Q5_0 Q5_1 Q4_K Q6_K) is dequantized one row at a
+//  time and dotted in float against the unquantized activations.
+//
+//  I/O: with direct=true on Linux the file is opened O_DIRECT and every read is
+//  aligned to 4096 (offset, length and destination) per the usual rules, bypassing
+//  the page cache; if the open or a read is refused (tmpfs, some overlay
+//  filesystems) it falls back to buffered reads. qt_stream_mode() reports which
+//  was actually used. Windows uses buffered reads: FILE_FLAG_NO_BUFFERING is not
+//  implemented.
+// ═════════════════════════════════════════════════════════════════════════════
+inline uint8_t* alignedAlloc(size_t n) {
+#if defined(_WIN32)
+    return (uint8_t*)_aligned_malloc(n, 4096);
+#else
+    void* p = nullptr;
+    if (posix_memalign(&p, 4096, n) != 0) return nullptr;
+    return (uint8_t*)p;
+#endif
+}
+inline void alignedFree(void* p) {
+#if defined(_WIN32)
+    _aligned_free(p);
+#else
+    free(p);
+#endif
+}
+struct AlignedBuf {
+    uint8_t* p = nullptr;
+    explicit AlignedBuf(size_t n) { p = alignedAlloc(n); if (!p) throw std::runtime_error("qt_stream_matmul: cannot allocate a " + std::to_string(n) + "-byte buffer"); }
+    ~AlignedBuf() { if (p) alignedFree(p); }
+    AlignedBuf(const AlignedBuf&) = delete; AlignedBuf& operator=(const AlignedBuf&) = delete;
+};
+inline std::string& streamModeCell() { static std::string m = "none"; return m; }
+
+struct BlockReader {
+    std::string path; std::ifstream f; uint64_t size = 0; int dfd = -1; bool direct = false; bool usedDirect = false, usedBuffered = false;
+    void open(const std::string& p, bool wantDirect) {
+        path = p;
+        f.open(p, std::ios::binary);
+        if (!f) throw std::runtime_error("qt_stream_matmul: cannot open '" + p + "'");
+        f.seekg(0, std::ios::end); size = (uint64_t)f.tellg();
+#if defined(__linux__) && defined(O_DIRECT)
+        if (wantDirect) { dfd = ::open(p.c_str(), O_RDONLY | O_DIRECT); direct = dfd >= 0; }
+#else
+        (void)wantDirect;
+#endif
+    }
+    ~BlockReader() {
+#if defined(__linux__)
+        if (dfd >= 0) ::close(dfd);
+#endif
+    }
+    // buf: 4096-aligned, capacity >= len + 8192. Returns a pointer to the bytes at `off`.
+    const uint8_t* read(uint8_t* buf, uint64_t off, size_t len) {
+        if (off > size || len > size - off)
+            throw std::runtime_error("qt_stream_matmul: bytes " + std::to_string(off) + ".." + std::to_string(off + len) +
+                " are outside '" + path + "' (" + std::to_string(size) + " bytes)");
+#if defined(__linux__)
+        if (direct) {
+            const uint64_t aoff = off & ~(uint64_t)4095, pad = off - aoff;
+            const size_t alen = (size_t)((pad + len + 4095) & ~(uint64_t)4095), need = (size_t)pad + len;
+            size_t got = 0; bool failed = false;
+            while (got < need) {
+                ssize_t r = ::pread(dfd, buf + got, alen - got, (off_t)(aoff + got));
+                if (r <= 0) { failed = true; break; }
+                got += (size_t)r;
+            }
+            if (!failed) { usedDirect = true; return buf + pad; }
+            direct = false;                    // refused: carry on buffered, for this and every later read
+        }
+#endif
+        f.clear(); f.seekg((std::streamoff)off);
+        f.read((char*)buf, (std::streamsize)len);
+        if ((size_t)f.gcount() != len) throw std::runtime_error("qt_stream_matmul: short read from '" + path + "'");
+        usedBuffered = true;
+        return buf;
+    }
+};
+
+inline Value kernel_stream_matmul(std::vector<Value> a) {
+    needQ(a, 6, "qt_stream_matmul(x, path, offset, type, K, N, block_bytes?, direct?)");
+    ArrayPtr X = asArray(a[0]);
+    if (!a[1].isString()) throw std::runtime_error("qt_stream_matmul: path must be a string");
+    const uint64_t off0 = qIndex(a[2], "qt_stream_matmul", "offset");
+    const size_t ty = qIndex(a[3], "qt_stream_matmul", "type"), K = qIndex(a[4], "qt_stream_matmul", "K"), N = qIndex(a[5], "qt_stream_matmul", "N");
+    size_t blockBytes = 4u << 20;
+    if (a.size() > 6 && !a[6].isNull()) blockBytes = qIndex(a[6], "qt_stream_matmul", "block_bytes");
+    const bool wantDirect = a.size() > 7 && !a[7].isNull() && a[7].isBool() && a[7].boolVal;
+    size_t per = 1, blk = 0;
+    if (!ggufGeom(ty, per, blk)) badGgufType(ty, "qt_stream_matmul");
+    if (K % per != 0) throw std::runtime_error("qt_stream_matmul: K = " + std::to_string(K) + " is not a multiple of this type's block size (" + std::to_string(per) + ")");
+    std::vector<float> x; size_t M, Kx;
+    readMat(*X, x, M, Kx, "qt_stream_matmul");
+    if (Kx != K) throw std::runtime_error("qt_stream_matmul: x has " + std::to_string(Kx) + " columns but K = " + std::to_string(K));
+    const size_t rowB = (K / per) * blk;
+    const size_t R = std::max<size_t>(1, blockBytes / rowB);
+    const size_t nBlocks = (N + R - 1) / R;
+    const size_t cap = std::max(blockBytes, rowB) + 8192;
+    BlockReader rd; rd.open(a[1].stringVal, wantDirect);
+    if (off0 + (uint64_t)N * rowB > rd.size)
+        throw std::runtime_error("qt_stream_matmul: a [N=" + std::to_string(N) + ", K=" + std::to_string(K) + "] tensor at offset " + std::to_string(off0) +
+            " runs past the end of '" + a[1].stringVal + "'");
+    const bool intPath = (ty == 2 || ty == 8);
+    const size_t G = K / 32;
+    std::vector<int8_t> xq; std::vector<float> xs;
+    if (intPath) {
+        xq.resize(M * K); xs.resize(M * G);
+        for (size_t m = 0; m < M; m++)
+            for (size_t g = 0; g < G; g++) {
+                const float* p = &x[m * K + g * 32];
+                float amax = 0.f;
+                for (size_t i = 0; i < 32; i++) amax = std::max(amax, std::fabs(p[i]));
+                const float d = amax / 127.f, id = d > 0.f ? 1.f / d : 0.f;
+                xs[m * G + g] = d;
+                int8_t* o = &xq[m * K + g * 32];
+                for (size_t i = 0; i < 32; i++) o[i] = (int8_t)std::max(-127, std::min(127, (int)std::lround(p[i] * id)));
+            }
+    }
+    std::vector<float> y(M * N);
+    AlignedBuf b0(cap), b1(cap);
+    uint8_t* bufs[2] = {b0.p, b1.p};
+    auto blockLen = [&](size_t b) { return std::min(R, N - b * R) * rowB; };
+    auto compute = [&](const uint8_t* base, size_t rowsInBlock, size_t n0) {
+        const size_t CH = 8, nChunks = (rowsInBlock + CH - 1) / CH;
+        parallelFor(nChunks, [&](size_t c) {
+            std::vector<float> row;
+            if (!intPath) row.resize(K);
+            const size_t r1 = std::min(rowsInBlock, (c + 1) * CH);
+            for (size_t r = c * CH; r < r1; r++) {
+                const uint8_t* rp = base + r * rowB;
+                const size_t n = n0 + r;
+                if (intPath) {
+                    for (size_t m = 0; m < M; m++) {
+                        const int8_t* xr = &xq[m * K];
+                        float acc = 0.f;
+                        if (ty == 8) {
+                            for (size_t g = 0; g < G; g++) {
+                                const uint8_t* bp = rp + g * 34;
+                                const float sw = halfToFloat(rd16(bp));
+                                const int8_t* wq = (const int8_t*)(bp + 2);
+                                int32_t sum = 0;
+                                for (size_t i = 0; i < 32; i++) sum += (int32_t)xr[g * 32 + i] * (int32_t)wq[i];
+                                acc += (float)sum * xs[m * G + g] * sw;
+                            }
+                        } else {
+                            for (size_t g = 0; g < G; g++) {
+                                const uint8_t* bp = rp + g * 18;
+                                const float sw = halfToFloat(rd16(bp));
+                                const uint8_t* wq = bp + 2;
+                                int32_t sum = 0;
+                                const int8_t* xg = &xr[g * 32];
+                                for (size_t j = 0; j < 16; j++) {
+                                    sum += (int32_t)xg[j] * (int32_t)((wq[j] & 0xF) - 8);
+                                    sum += (int32_t)xg[j + 16] * (int32_t)((wq[j] >> 4) - 8);
+                                }
+                                acc += (float)sum * xs[m * G + g] * sw;
+                            }
+                        }
+                        y[m * N + n] = acc;
+                    }
+                } else {
+                    for (size_t b = 0; b < K / per; b++) decodeBlock(ty, rp + b * blk, &row[b * per]);
+                    for (size_t m = 0; m < M; m++) {
+                        const float* xr = &x[m * K];
+                        float acc = 0.f;
+                        for (size_t k = 0; k < K; k++) acc += xr[k] * row[k];
+                        y[m * N + n] = acc;
+                    }
+                }
+            }
+        });
+    };
+    const uint8_t* cur = rd.read(bufs[0], off0, blockLen(0));
+    for (size_t b = 0; b < nBlocks; b++) {
+        const uint8_t* nxt = nullptr; std::exception_ptr err; std::thread io;
+        if (b + 1 < nBlocks)
+            io = std::thread([&, b]() {
+                try { nxt = rd.read(bufs[(b + 1) & 1], off0 + (uint64_t)(b + 1) * R * rowB, blockLen(b + 1)); }
+                catch (...) { err = std::current_exception(); }
+            });
+        compute(cur, std::min(R, N - b * R), b * R);
+        if (io.joinable()) io.join();
+        if (err) std::rethrow_exception(err);
+        cur = nxt;
+    }
+    streamModeCell() = rd.usedDirect && !rd.usedBuffered ? "direct" : (rd.usedDirect ? "direct+buffered" : "buffered");
+    const bool f32 = X->dtype == DType::F32;
+    ArrayPtr out = makeArray({M, N}, f32 ? DType::F32 : DType::F64, "qt_stream_matmul", false);
+    if (f32) { float* o = out->ptr<float>(); for (size_t i = 0; i < M * N; i++) o[i] = y[i]; }
+    else { double* o = out->ptr<double>(); for (size_t i = 0; i < M * N; i++) o[i] = (double)y[i]; }
+    return wrap(out);
+}
+inline Value kernel_stream_mode(std::vector<Value>) { return Value(streamModeCell()); }
+
+// ── console I/O for interactive apps ────────────────────────────────────────
+// Bantu has no way to read a line from stdin or to print without a newline.
+// qt_stdin_line() -> string | null at EOF   (trailing \r\n stripped)
+// qt_out(text)                              (no newline, flushed immediately)
+// qt_console_utf8()                         (Windows: switch the console to UTF-8; else no-op)
+#if defined(_WIN32)
+extern "C" __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int);
+extern "C" __declspec(dllimport) int __stdcall SetConsoleCP(unsigned int);
+#endif
+inline Value kernel_stdin_line(std::vector<Value>) {
+    std::string line;
+    if (!std::getline(std::cin, line)) return Value();
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+    return Value(line);
+}
+inline Value kernel_out(std::vector<Value> a) {
+    for (const Value& v : a) {
+        const std::string t = v.isString() ? v.stringVal : v.toString();
+        std::fwrite(t.data(), 1, t.size(), stdout);
+    }
+    std::fflush(stdout);
+    return Value();
+}
+inline Value kernel_console_utf8(std::vector<Value>) {
+#if defined(_WIN32)
+    SetConsoleOutputCP(65001); SetConsoleCP(65001);
+    return Value(true);
+#else
+    return Value(false);
+#endif
+}
+
 inline void registerQuantBuiltins(const DefineFn& define) {
     registerHandleRepr(QMAT_TAG, &reprQMat);
     registerHandleLen(QMAT_TAG, &lenQMat);
@@ -571,6 +857,11 @@ inline void registerQuantBuiltins(const DefineFn& define) {
     define("qt_dequant_gguf", kernel_dequant_gguf);
     define("qt_gguf_header",  kernel_gguf_header);
     define("qt_read_range",   kernel_read_range);
+    define("qt_stream_matmul", kernel_stream_matmul);
+    define("qt_stream_mode",  kernel_stream_mode);
+    define("qt_stdin_line",   kernel_stdin_line);
+    define("qt_out",          kernel_out);
+    define("qt_console_utf8", kernel_console_utf8);
 }
 
 } // namespace quant

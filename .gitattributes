@@ -26,3 +26,5 @@
 *.db    binary
 *.sqlite binary
 *.vsix  binary
+*.bat text eol=crlf
+*.nsi text eol=crlf

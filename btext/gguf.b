@@ -7,8 +7,9 @@
 //  and tensor bytes are read by range, so a model is loaded one tensor at a
 //  time and the file is never held whole in memory.
 //
-//  Tensor types: F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q6_K (what a "Q4_K_M" file
-//  contains). Any other type raises BY NAME at load time.
+//  Tensor types: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q6_K (what a
+//  "Q4_0" or "Q4_K_M" file contains, including llama.cpp's fallbacks for rows whose
+//  length is not a multiple of 256). Any other type raises BY NAME at load time.
 //
 //  Two load modes:
 //    "dequant"   (default) every tensor becomes f32. Correct for every
@@ -30,6 +31,9 @@ def _ggml_type($id) {
     if ($id == 1)  { return ["F16", 1, 2]; }
     if ($id == 30) { return ["BF16", 1, 2]; }
     if ($id == 2)  { return ["Q4_0", 32, 18]; }
+    if ($id == 3)  { return ["Q4_1", 32, 20]; }
+    if ($id == 6)  { return ["Q5_0", 32, 22]; }
+    if ($id == 7)  { return ["Q5_1", 32, 24]; }
     if ($id == 8)  { return ["Q8_0", 32, 34]; }
     if ($id == 12) { return ["Q4_K", 256, 144]; }
     if ($id == 14) { return ["Q6_K", 256, 210]; }
@@ -60,7 +64,7 @@ def _tensor_bytes($g, $info) {
     $ty = _ggml_type($info["type"]);
     if ($ty == null) {
         throw "btext.gguf: tensor '" + $info["name"] + "' has ggml type " + str($info["type"])
-            + ", which is not supported (F32 F16 BF16 Q8_0 Q4_0 Q4_K Q6_K)";
+            + ", which is not supported (F32 F16 BF16 Q8_0 Q4_0 Q4_1 Q5_0 Q5_1 Q4_K Q6_K)";
     }
     $n = _numel($info["dims"]);
     if ($n % $ty[1] != 0) {
@@ -139,6 +143,19 @@ $_LAYER_MAP = {
     "ffn_gate.weight": "mlp.gate_proj.weight", "ffn_up.weight": "mlp.up_proj.weight", "ffn_down.weight": "mlp.down_proj.weight"
 };
 
+// Any llama.cpp tensor name -> the Hugging Face name (null for tensors a Qwen2
+// forward does not use, e.g. rope_freqs).
+def hf_name_for($gname) {
+    $hf = _hf_name($gname);
+    if ($hf == null && len($gname) > 4 && substr($gname, 0, 4) == "blk.") {
+        $rest = substr($gname, 4, len($gname));
+        $dot = indexOf($rest, ".");
+        $hfs = $_LAYER_MAP[substr($rest, $dot + 1, len($rest))];
+        if ($hfs != null) { $hf = "model.layers." + substr($rest, 0, $dot) + "." + $hfs; }
+    }
+    return $hf;
+}
+
 // Load a GGUF file into a QwenLM. mode: "dequant" | "quantized". Returns
 // {"model", "config", "tokenizer", "gguf"}.
 def load_gguf($path, $mode) {
@@ -152,14 +169,7 @@ def load_gguf($path, $mode) {
     $sd = {};
     $packed = {};            // HF weight name -> qmat
     for $gname, $info in $g["tensors"].items() {
-        $hf = _hf_name($gname);
-        if ($hf == null && len($gname) > 4 && substr($gname, 0, 4) == "blk.") {
-            $rest = substr($gname, 4, len($gname));
-            $dot = indexOf($rest, ".");
-            $layer = substr($rest, 0, $dot);
-            $hfs = $_LAYER_MAP[substr($rest, $dot + 1, len($rest))];
-            if ($hfs != null) { $hf = "model.layers." + $layer + "." + $hfs; }
-        }
+        $hf = hf_name_for($gname);
         if ($hf == null) { continue; }        // tensors a Qwen2 forward does not use (rope_freqs, ...)
         $isMat = len($info["dims"]) == 2 && contains($gname, ".weight") && !contains($gname, "norm");
         if ($m == "quantized" && $isMat && ($info["type"] == 8 || $info["type"] == 2)) {
