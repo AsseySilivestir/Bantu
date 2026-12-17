@@ -11,6 +11,7 @@
 //                      then verifies its guesses (speculative decoding, same output)
 //    BTEXT_MAX_TOKENS  per reply (default 256)
 //    BTEXT_PROMPT      ask one question, print the answer, exit (no chat loop)
+//    BTEXT_THREADS     CPU threads for the matrix math (default 0 = use every core)
 //    BTEXT_DIRECT      1: bypass the OS page cache with O_DIRECT in stream mode (Linux)
 //  In the chat:  /reset  forget the conversation   /help   /exit
 // ════════════════════════════════════════════════════════════════════════
@@ -47,6 +48,8 @@ def _utf8_safe($s) {
 
 qt_console_utf8();
 bt.set_default_dtype("f32");
+// numba runs single-threaded until asked; results are bit-identical at any thread count.
+nd_set_threads(num(_envd("BTEXT_THREADS", "0")));
 $path = _envd("BTEXT_MODEL", "models/qwen2.5-0.5b-instruct-q4_0.gguf");
 $mode = _envd("BTEXT_MODE", "resident");
 $max_tokens = num(_envd("BTEXT_MAX_TOKENS", "256"));
@@ -56,7 +59,9 @@ if (!exists($path)) {
     qt_out("Model file not found: " + $path + "\n");
     qt_out("Download it (about 400 MB) with:\n  curl -L --fail -o \"" + $path + "\" \"https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf\"\n");
 } else {
-    qt_out("Loading " + $path + " (" + $mode + ") ...\n");
+    $thr = " threads";
+    if (nd_get_threads() == 1) { $thr = " thread"; }
+    qt_out("Loading " + $path + " (" + $mode + ", " + str(nd_get_threads()) + $thr + ") ...\n");
     $t0 = clock();
     $loaded = null;
     if ($mode == "stream") { $loaded = ooc.load_gguf_stream($path, {"direct": $direct}); }
