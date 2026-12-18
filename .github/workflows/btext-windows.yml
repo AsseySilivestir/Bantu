@@ -127,6 +127,46 @@ jobs:
           Write-Output "::notice title=real-model::$report"
           if ($bad) { exit 1 }
 
+      - name: The model-path prompt and refusals (on Windows)
+        shell: pwsh
+        run: |
+          $dir = $env:QWEN_DIR
+          Remove-Item Env:BTEXT_MODEL -ErrorAction SilentlyContinue
+          Remove-Item Env:BTEXT_PROMPT -ErrorAction SilentlyContinue
+          $env:BTEXT_MAX_TOKENS = "16"
+          $model = "$dir\models\qwen2.5-0.5b-instruct-q4_0.gguf"
+          $llama = "$PWD\tests\fixtures\btext\llama.gguf"
+          # a missing file, a Llama model, a quoted real path, then a question, /model, /exit
+          $in = "C:\nope\missing.gguf`n$llama`n`"$model`"`nWhat is the capital of France? Answer in one word.`n/model`n/exit`n"
+          Push-Location $dir
+          $out = ($in | & "$dir\bantu.exe" run "$dir\btext\app.b" --quiet 2>&1 | Out-String)
+          Pop-Location
+          Write-Output $out
+          $ok = ($out -match "File not found") -and ($out -match "'llama'") -and ($out -match "Paris") -and ($out -match "resident mode") -and ($out -match "Bye\.")
+          $last = if (Test-Path "$dir\lastmodel.txt") { (Get-Content "$dir\lastmodel.txt" -Raw).Trim() } else { "(none)" }
+          Write-Output "lastmodel.txt: $last"
+          Write-Output "::notice title=path-prompt::ok=$ok | remembered: $last"
+          if (-not $ok) { exit 1 }
+
+      - name: A bigger real model, streamed (Qwen2.5-1.5B Q4_K_M)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $big = "$env:RUNNER_TEMP\qwen2.5-1.5b-instruct-q4_k_m.gguf"
+          curl.exe -L --fail --retry 3 -sS -o $big "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+          if ($LASTEXITCODE -ne 0) { Write-Output "::warning title=bigmodel::download failed"; exit 1 }
+          "size: $((Get-Item $big).Length) bytes"
+          $env:BTEXT_MODEL = $big
+          $env:BTEXT_MODE = "auto"
+          $env:BTEXT_MAX_TOKENS = "12"
+          $env:BTEXT_PROMPT = "What is the capital of France? Answer in one word."
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $out = (& "$env:QWEN_DIR\bantu.exe" run "$env:QWEN_DIR\btext\app.b" --quiet 2>&1 | Out-String)
+          $sw.Stop()
+          Write-Output $out
+          Write-Output "::notice title=bigmodel::$($out -replace "`r?`n", ' | ') | wall: $([int]$sw.Elapsed.TotalSeconds) s"
+          if ($out -notmatch "Paris") { exit 1 }
+
       - uses: actions/upload-artifact@v4
         with:
           name: Qwen-Chat-Setup
