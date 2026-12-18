@@ -311,6 +311,19 @@ class _Tokenizer {
         return nd_tobytes(nd($out, "i64"), "u8");
     }
 
+    // Like decode(), but ids that are not in the vocabulary are skipped instead of raising.
+    // A model's output layer can have more rows than the tokenizer has tokens (Qwen's does:
+    // 151,936 vs 151,665), so a chat program should not crash if one is ever produced.
+    def decode_lenient($ids) {
+        $keep = [];
+        $i = 0;
+        while ($i < len($ids)) {
+            if (this.id2special[str($ids[$i])] != null || this.id2tok[str($ids[$i])] != null) { push($keep, $ids[$i]); }
+            $i = $i + 1;
+        }
+        return this.decode($keep);
+    }
+
     // Qwen2.5 chat template. messages: [{"role": .., "content": ..}, ...].
     // With no leading system message the Qwen2.5 default is inserted.
     def chat_text($messages, $add_generation_prompt) {

@@ -217,3 +217,96 @@ def load_gguf($path, $mode) {
     $model._skip = {};
     return {"model": $model, "config": $cfg, "tokenizer": null, "gguf": $g};
 }
+
+// ── describing and vetting a model before loading it ────────────────────
+// Iterates with keys(), never .items(): a dict key shadows a dict method of the same name.
+
+def fmt_bytes($n) {
+    if ($n >= 1073741824) { return str(round($n / 1073741824.0 * 10) / 10) + " GB"; }
+    return str(round($n / 1048576.0 * 10) / 10) + " MB";
+}
+
+// {arch, name, layers, params, file_bytes, resident_bytes, types, bad_types}
+//   file_bytes      weights as stored
+//   resident_bytes  memory "resident" mode needs: Q8_0/Q4_0 matrices stay packed, every
+//                   other tensor type is expanded to f32 (4 bytes/weight)
+//   types           e.g. "Q4_K x196, Q6_K x29, F32 x141"
+//   bad_types       ggml type ids this loader cannot decode
+def gguf_summary($g) {
+    $kv = $g["kv"];
+    $names = keys($g["tensors"]);
+    $params = 0;
+    $file = 0;
+    $res = 0;
+    $counts = {};
+    $order = [];
+    $bad = [];
+    $i = 0;
+    while ($i < len($names)) {
+        $t = $g["tensors"][$names[$i]];
+        $n = _numel($t["dims"]);
+        $params = $params + $n;
+        $ty = _ggml_type($t["type"]);
+        $label = "type " + str($t["type"]);
+        if ($ty == null) {
+            $seen = false;
+            $j = 0;
+            while ($j < len($bad)) { if ($bad[$j] == $t["type"]) { $seen = true; } $j = $j + 1; }
+            if (!$seen) { push($bad, $t["type"]); }
+        } else {
+            $label = $ty[0];
+            $bytes = floor($n / $ty[1]) * $ty[2];
+            $file = $file + $bytes;
+            if (len($t["dims"]) == 2 && ($t["type"] == 2 || $t["type"] == 8)) { $res = $res + $bytes; }
+            else { $res = $res + $n * 4; }
+        }
+        if ($counts[$label] == null) { $counts[$label] = 0; push($order, $label); }
+        $counts[$label] = $counts[$label] + 1;
+        $i = $i + 1;
+    }
+    $parts = [];
+    $i = 0;
+    while ($i < len($order)) { push($parts, $order[$i] + " x" + str($counts[$order[$i]])); $i = $i + 1; }
+    $arch = $kv["general.architecture"];
+    $layers = null;
+    if ($arch != null) { $layers = $kv[$arch + ".block_count"]; }
+    return {"arch": $arch, "name": $kv["general.name"], "layers": $layers, "params": $params,
+            "file_bytes": $file, "resident_bytes": $res, "types": join($parts, ", "), "bad_types": $bad};
+}
+
+// null if this loader can run the model, otherwise a plain-English reason.
+def gguf_check($g) {
+    $arch = $g["kv"]["general.architecture"];
+    if ($arch != "qwen2") {
+        $what = "unknown";
+        if ($arch != null) { $what = "'" + $arch + "'"; }
+        return "This model's architecture is " + $what + ". Only the Qwen2 family (Qwen2, Qwen2.5, Qwen2.5-Coder and\n"
+             + "models built on them) is supported so far. Llama, Mistral, Gemma and Phi models are not implemented yet.";
+    }
+    $s = gguf_summary($g);
+    if (len($s["bad_types"]) > 0) {
+        return "This file stores weights in ggml type(s) " + str($s["bad_types"]) + ", which are not supported.\n"
+             + "Supported: F32 F16 BF16 Q4_0 Q4_1 Q5_0 Q5_1 Q8_0 Q4_K Q6_K. Try a Q4_0, Q8_0 or Q4_K_M download of the same model.";
+    }
+    $need = ["qwen2.block_count", "qwen2.embedding_length", "qwen2.attention.head_count", "qwen2.feed_forward_length"];
+    $i = 0;
+    while ($i < len($need)) {
+        if ($g["kv"][$need[$i]] == null) { return "The file is missing the metadata key '" + $need[$i] + "', so the model's shape is unknown."; }
+        $i = $i + 1;
+    }
+    if ($g["tensors"]["token_embd.weight"] == null) { return "The file has no 'token_embd.weight' tensor."; }
+    if ($g["kv"]["tokenizer.ggml.tokens"] == null) { return "The file carries no tokenizer (tokenizer.ggml.tokens), so text cannot be encoded."; }
+    return null;
+}
+
+// A path as typed or dragged into a console: trim, drop surrounding quotes.
+def clean_path($s) {
+    $t = trim($s);
+    if (len($t) >= 2) {
+        $f = substr($t, 0, 1);
+        $l = substr($t, len($t) - 1, 1);
+        if (($f == "\"" && $l == "\"") || ($f == "'" && $l == "'")) { $t = substr($t, 1, len($t) - 2); }
+    }
+    return trim($t);
+}
+

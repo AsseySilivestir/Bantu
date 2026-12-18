@@ -182,6 +182,28 @@ ok($after < $before * 0.5, "the adapter learns through int8 weights: loss falls 
 $mm = raises(def() { return lora.lora_merge($qm); }, "merging an adapter into a quantized base raises (it cannot be absorbed)");
 ok(contains($mm, "quantized"), "  ...and says why");
 
+// ── 6. looking at a model before loading it ─────────────────────────────
+print("");
+print("-- model summary and compatibility check --");
+$sg = gg.gguf_open($FX + "gq.q8_0.gguf");
+$sm = gg.gguf_summary($sg);
+ok($sm["arch"] == "qwen2" && $sm["layers"] == 2, "the summary reports architecture and layer count");
+ok(contains($sm["types"], "Q8_0 x") && contains($sm["types"], "F32 x"), "and the mix of weight types (" + $sm["types"] + ")");
+ok($sm["params"] == 66112 && $sm["file_bytes"] < $sm["params"] * 2, "parameters are counted and the file size is about a byte per weight");
+$sd = gg.gguf_summary(gg.gguf_open($FX + "gq.f16.gguf"));
+ok($sd["resident_bytes"] > $sd["file_bytes"], "an F16 file needs more memory resident (expanded to f32) than it takes on disk");
+ok($sm["resident_bytes"] <= $sm["file_bytes"] + 4096, "while Q8_0 stays packed (resident ~ file size)");
+ok(gg.gguf_check($sg) == null, "a good Qwen2 file passes the check");
+$mm = gg.gguf_check(gg.gguf_open($FX + "llama.gguf"));
+ok($mm != null && contains($mm, "'llama'") && contains($mm, "not implemented"), "a Llama file is refused with a plain explanation naming its architecture");
+$mq = gg.gguf_check(gg.gguf_open($FX + "q2k.gguf"));
+ok($mq != null && contains($mq, "not supported"), "a file with an unsupported quantization type is refused and says which formats work");
+$mk = gg.gguf_check(gg.gguf_open($FX + "kq.gguf"));
+ok($mk != null, "a file missing the metadata a Qwen2 model needs is refused (" + substr($mk, 0, 48) + "...)");
+ok(gg.clean_path("  \"C:\\Models\\a b.gguf\"  ") == "C:\\Models\\a b.gguf", "a path dragged into the console (quoted, with spaces) is cleaned");
+ok(gg.clean_path("'/home/me/m.gguf'") == "/home/me/m.gguf" && gg.clean_path("plain.gguf") == "plain.gguf", "single quotes are stripped and plain paths are left alone");
+ok(gg.fmt_bytes(1610612736) == "1.5 GB" && gg.fmt_bytes(5242880) == "5 MB", "sizes are shown in friendly units");
+
 print("");
 print("========================================");
 print("  PASS: " + str($R.pass) + "   FAIL: " + str($R.fail));

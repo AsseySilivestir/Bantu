@@ -780,8 +780,19 @@ inline Value kernel_stream_matmul(std::vector<Value> a) {
                     for (size_t b = 0; b < K / per; b++) decodeBlock(ty, rp + b * blk, &row[b * per]);
                     for (size_t m = 0; m < M; m++) {
                         const float* xr = &x[m * K];
-                        float acc = 0.f;
-                        for (size_t k = 0; k < K; k++) acc += xr[k] * row[k];
+                        // eight independent partial sums: a single running sum is a serial
+                        // dependency the compiler cannot vectorize. The order is fixed, so
+                        // the result is still deterministic.
+                        float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f, a4 = 0.f, a5 = 0.f, a6 = 0.f, a7 = 0.f;
+                        size_t k = 0;
+                        for (; k + 8 <= K; k += 8) {
+                            a0 += xr[k]     * row[k];     a1 += xr[k + 1] * row[k + 1];
+                            a2 += xr[k + 2] * row[k + 2]; a3 += xr[k + 3] * row[k + 3];
+                            a4 += xr[k + 4] * row[k + 4]; a5 += xr[k + 5] * row[k + 5];
+                            a6 += xr[k + 6] * row[k + 6]; a7 += xr[k + 7] * row[k + 7];
+                        }
+                        float acc = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7));
+                        for (; k < K; k++) acc += xr[k] * row[k];
                         y[m * N + n] = acc;
                     }
                 }

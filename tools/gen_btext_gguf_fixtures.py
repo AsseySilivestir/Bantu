@@ -147,3 +147,20 @@ def write_app_model():
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
     print("app model", V2, "tokens")
 write_app_model()
+
+
+# ── files the loader must REFUSE politely ──
+def write_refusals():
+    w = gguf.GGUFWriter(f"{OUT}/llama.gguf", "llama")
+    w.add_block_count(2); w.add_embedding_length(64); w.add_feed_forward_length(96); w.add_head_count(4)
+    w.add_token_list(["a", "b"]); w.add_token_merges([])
+    w.add_tensor("token_embd.weight", np.zeros((8, 64), dtype=np.float32))
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+    # an unsupported quantization (Q2_K): raw bytes, never decoded
+    w = gguf.GGUFWriter(f"{OUT}/q2k.gguf", "qwen2")
+    w.add_block_count(1); w.add_embedding_length(256); w.add_feed_forward_length(256); w.add_head_count(4); w.add_head_count_kv(2)
+    w.add_token_list(["a", "b"]); w.add_token_merges([])
+    w.add_tensor("token_embd.weight", np.zeros((4, 84 * 1), dtype=np.uint8), raw_dtype=QT.Q2_K)
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+    print("refusal fixtures ok")
+write_refusals()

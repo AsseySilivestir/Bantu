@@ -104,6 +104,8 @@ $threw = false;
 try { $t.decode([999999]); } catch ($e) { $threw = true; }
 ok($threw, "decoding an unknown id raises by name");
 
+ok($t.decode_lenient([999999]) == "" && $t.decode_lenient([999999] + $t.encode("hi")) == "hi", "decode_lenient skips ids outside the vocabulary instead of raising (a model's output layer can be wider than its tokenizer)");
+
 print("");
 print("-- a vocabulary whose tokens are named like dict methods --");
 // Qwen's real vocabulary has tokens "items", "keys" and "values". In Bantu a dict key shadows a
