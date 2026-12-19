@@ -175,13 +175,18 @@ jobs:
             bantu.exe
 
       - name: Publish the installer as a pre-release
-        shell: bash
+        shell: bash {0}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="qwen-chat-win-${{ github.run_number }}"
-          gh release create "$tag" stage/Qwen-Chat-Setup.exe bantu.exe \
+          out=$(gh release create "$tag" stage/Qwen-Chat-Setup.exe bantu.exe \
             --prerelease --target "${{ github.sha }}" \
             --title "Qwen Chat (Bantu) for Windows - build ${{ github.run_number }}" \
-            --notes "Qwen-Chat-Setup.exe installs per-user (no admin), downloads Qwen2.5-0.5B-Instruct (Q4_0 GGUF, ~400 MB) with curl, and adds a Start-menu shortcut. bantu.exe is the interpreter alone. Built and tested on a Windows runner; see the workflow run for the test results."
+            --notes "Qwen-Chat-Setup.exe installs per-user (no admin), downloads Qwen2.5-0.5B-Instruct (Q4_0 GGUF, ~400 MB) with curl, and adds a Start-menu shortcut. Drag any Qwen2-family .gguf onto Qwen-Chat.bat, or type its path when asked. bantu.exe is the interpreter alone. Built and tested on a Windows runner; see the workflow run for the test results." 2>&1)
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "::error title=release rc=$rc::$(echo "$out" | tr '\n' '|' | head -c 900 | sed 's/%/%25/g')"
+            exit 1
+          fi
           echo "::notice title=release::https://github.com/${{ github.repository }}/releases/tag/$tag"
