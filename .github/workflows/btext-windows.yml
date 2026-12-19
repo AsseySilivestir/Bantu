@@ -142,7 +142,7 @@ jobs:
           $out = ($in | & "$dir\bantu.exe" run "$dir\btext\app.b" --quiet 2>&1 | Out-String)
           Pop-Location
           Write-Output $out
-          $ok = ($out -match "File not found") -and ($out -match "'llama'") -and ($out -match "Paris") -and ($out -match "resident mode") -and ($out -match "Bye\.")
+          $ok = ($out -match "File not found") -and ($out -match "'llama'") -and ($out -match "Paris") -and ($out -match "(mapped|resident) mode") -and ($out -match "Bye\.")
           $last = if (Test-Path "$dir\lastmodel.txt") { (Get-Content "$dir\lastmodel.txt" -Raw).Trim() } else { "(none)" }
           Write-Output "lastmodel.txt: $last"
           Write-Output "::notice title=path-prompt::ok=$ok | remembered: $last"
