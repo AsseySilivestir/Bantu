@@ -1,0 +1,1 @@
+tests/fixtures/btext/app.q8_0.gguf

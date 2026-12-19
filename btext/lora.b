@@ -32,7 +32,7 @@ class _LoRALinear extends Module {
         $b = this.base.forward($x);
         if (this.rank == 0) { return $b; }
         $d = bt.matmul(bt.matmul($x, this.param("lora_A")), this.param("lora_B"));
-        return bt.add($b, bt.mul($d, this.scale));
+        return bt.add($b, bt.mul($d, llm._like($d, this.scale)));
     }
     // Fold the update into the base weight; returns the plain Linear.
     def merge() {

@@ -114,6 +114,12 @@ def _embed($vocab, $d) {
     return nn.Embedding($vocab, $d, null);
 }
 
+// A one-element tensor holding `v` in the SAME dtype as tensor `t`. In Bantu, `tensor + 0.000001`
+// wraps the number as an f64 array, which silently promotes an f32 activation to f64 for the rest
+// of the model (slower, and it disables the native f32 attention path). Use this for every
+// scalar that meets an activation.
+def _like($t, $v) { return bt.tensor(nd_full([1], $v, nd_dtype($t.data)), false); }
+
 // ── RMSNorm ─────────────────────────────────────────────────────────────
 // y = x / sqrt(mean(x^2) + eps) * weight. No mean subtraction and no bias:
 // that is the whole difference from LayerNorm.
@@ -126,7 +132,7 @@ class _RMSNorm extends Module {
     }
     def forward($x) {
         $ms = bt.mean(bt.mul($x, $x), 1, true);
-        $r = bt.div($x, bt.sqrt(bt.add($ms, this.eps)));
+        $r = bt.div($x, bt.sqrt(bt.add($ms, _like($ms, this.eps))));
         return bt.mul($r, this.param("weight"));
     }
 }
@@ -157,7 +163,7 @@ def new_layer_cache($n_kv_heads) {
     $v = [];
     $i = 0;
     while ($i < $n_kv_heads) { push($k, null); push($v, null); $i = $i + 1; }
-    return {"k": $k, "v": $v, "len": 0};
+    return {"k": $k, "v": $v, "len": 0, "h": null};
 }
 
 // ── causal grouped-query attention ──────────────────────────────────────
@@ -186,6 +192,18 @@ class _CausalMHA extends Module {
     def forward($x, $cache, $position) {
         $T = $x.shape()[0];
         $dtype = nd_dtype($x.data);
+        // Inference fast path: RoPE, the cache append and the per-head attention in ONE native call
+        // (qt_attention) with a preallocated cache that grows in place. Used when no gradient is
+        // needed and the model runs in f32; training and f64 checks use the Bantu code below.
+        if ($cache != null && $dtype == "f32" && !bt.is_grad_enabled() && $cache["k"][0] == null) {
+            if ($cache["h"] == null) { $cache["h"] = qt_kv_new(this.n_kv_heads, this.head_dim, 512); }
+            $nq = this.get("q_proj").forward($x);
+            $nk = this.get("k_proj").forward($x);
+            $nv = this.get("v_proj").forward($x);
+            $ctx = qt_attention($nq.data, $nk.data, $nv.data, $cache["h"], $position, this.n_heads, this.rope_base);
+            $cache["len"] = qt_kv_len($cache["h"]);
+            return {"out": this.get("o_proj").forward(bt.tensor($ctx, false)), "cache": $cache};
+        }
         $q = this.get("q_proj").forward($x);
         $k = this.get("k_proj").forward($x);
         $v = this.get("v_proj").forward($x);
@@ -233,7 +251,7 @@ class _CausalMHA extends Module {
         while ($h < this.n_heads) {
             $j = floor($h / this.group);
             $qr = rope($qh[$h], $tab["cos"], $tab["sin"]);
-            $sc = bt.mul(bt.matmul($qr, bt.transpose($K[$j])), this.scale);
+            $sc = bt.mul(bt.matmul($qr, bt.transpose($K[$j])), _like($qr, this.scale));
             if ($mask != null) { $sc = bt.add($sc, $mask); }
             push($outs, bt.matmul(nn.softmax($sc), $V[$j]));
             $h = $h + 1;
@@ -288,6 +306,7 @@ class _QwenLM extends Module {
         super();
         this.cfg = $cfg;
         this.qhead = null;      // packed tied head, set by quantize_model
+        this.rhead = null;      // memory-mapped tied head (a qt_raw_load handle), set by load_gguf_mapped
         this.shead = null;      // streamed tied head {path, offset, type, K, N, block, direct}, set by load_gguf_stream
         this._skip = {};        // HF names already supplied in quantized form
         this.skeleton = false;  // true: weights are placeholders, shapes are not checked on load
@@ -336,7 +355,9 @@ class _QwenLM extends Module {
             $x = bt.index_select($x, 0, [$T - 1]);
         }
         $logits = null;
-        if (this.shead != null) {
+        if (this.rhead != null) {
+            $logits = bt.tensor(qt_raw_matmul($x.data, this.rhead, false), false);
+        } else if (this.shead != null) {
             $sh = this.shead;
             $logits = bt.tensor(qt_stream_matmul($x.data, $sh["path"], $sh["offset"], $sh["type"], $sh["K"], $sh["N"], $sh["block"], $sh["direct"]), false);
         } else if (this.qhead != null) {
@@ -428,7 +449,9 @@ def cache_truncate($cache, $n) {
     $i = 0;
     while ($i < len($cache)) {
         $lc = $cache[$i];
-        if ($lc["len"] > $n) {
+        if ($lc["h"] != null) {
+            if ($lc["len"] > $n) { qt_kv_truncate($lc["h"], $n); $lc["len"] = qt_kv_len($lc["h"]); }
+        } else if ($lc["len"] > $n) {
             $g = 0;
             while ($g < len($lc["k"])) {
                 if ($lc["k"][$g] != null) {

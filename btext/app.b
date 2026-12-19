@@ -14,8 +14,9 @@
 //
 //  Settings (environment variables, all optional):
 //    BTEXT_MODEL        a .gguf path; skips the question
-//    BTEXT_MODE         auto (default) | resident | stream
-//    BTEXT_MEMORY_MB    how much RAM the model may use before "auto" streams (default 3072)
+//    BTEXT_MODE         auto (default) | mapped | resident | stream
+//    BTEXT_MEMORY_MB    cap on the RAM "auto" may count on (default: 85% of what is free)
+//    BTEXT_SYSTEM       a short system prompt (the default Qwen one costs ~20 tokens of prompt processing)
 //    BTEXT_THREADS      CPU threads for the matrix math (default 0 = every core)
 //    BTEXT_DRAFT        a small .gguf used as a draft model for speculative decoding
 //    BTEXT_MAX_TOKENS   per reply (default 256)
@@ -93,26 +94,38 @@ def load_model($path, $mode_req) {
                + gg.fmt_bytes($sum["file_bytes"]) + " on disk\n");
         qt_out("  Weights: " + $sum["types"] + "\n");
         if ($g["shards"] > 1) { qt_out("  Files:   split into " + str($g["shards"]) + " parts (all found)\n"); }
-        $budget = num(_envd("BTEXT_MEMORY_MB", "3072")) * 1048576;
+        $si = qt_sysinfo();
+        $avail = nd_get($si, [1]) * 1048576;
+        $room = $avail * 0.85;
+        if (nd_get($si, [1]) == 0) { $room = 3072 * 1048576; }
+        $cap = _envd("BTEXT_MEMORY_MB", "");
+        if ($cap != "" && num($cap) * 1048576 < $room) { $room = num($cap) * 1048576; }
+        $file = $sum["file_bytes"];
         $mode = $mode_req;
         if ($mode == "auto" || $mode == "" || $mode == null) {
-            $mode = "resident";
-            if ($sum["resident_bytes"] > $budget) { $mode = "stream"; }
-            qt_out("  Memory:  loading it fully needs about " + gg.fmt_bytes($sum["resident_bytes"]) + " (limit " + gg.fmt_bytes($budget) + ") -> using '" + $mode + "' mode\n");
+            // "mapped" keeps the weights in the operating system's file cache: no private copy, no disk
+            // reads per word once the file is cached. It only makes sense if the file FITS in free RAM
+            // (otherwise every word re-reads from disk, through page faults).
+            if ($file <= $room) { $mode = "mapped"; } else { $mode = "stream"; }
+            qt_out("  Memory:  the model is " + gg.fmt_bytes($file) + "; about " + gg.fmt_bytes($avail) + " of RAM is free -> '" + $mode + "' mode\n");
         } else {
-            qt_out("  Memory:  loading it fully needs about " + gg.fmt_bytes($sum["resident_bytes"]) + "; mode '" + $mode + "' (your choice)\n");
+            qt_out("  Memory:  the model is " + gg.fmt_bytes($file) + "; about " + gg.fmt_bytes($avail) + " of RAM is free; mode '" + $mode + "' (your choice)\n");
         }
-        if ($mode == "stream" && $sum["file_bytes"] > 1500000000) {
-            qt_out("  Note:    streaming reads the whole " + gg.fmt_bytes($sum["file_bytes"]) + " for every word, so replies are slow\n"
-                   + "           (a fast SSD and more CPU cores help; the first reply takes longest).\n");
+        if ($mode == "stream" && $file > 1500000000) {
+            qt_out("  Note:    this model is bigger than the free RAM, so every word is read from disk (" + gg.fmt_bytes($file) + " per word).\n"
+                   + "           That is slow. A smaller model, or one that fits in free RAM, is several times faster.\n");
         }
-        if ($mode == "resident" && $sum["resident_bytes"] > $budget * 2) {
-            qt_out("  Warning: this may not fit in memory. If it fails, use /mode stream.\n");
+        if ($mode == "mapped" && $file > $avail) {
+            qt_out("  Warning: the model is larger than the free RAM; 'mapped' will thrash. Use /mode stream.\n");
+        }
+        if ($mode == "resident" && $sum["resident_bytes"] > $room) {
+            qt_out("  Warning: loading fully needs about " + gg.fmt_bytes($sum["resident_bytes"]) + " of private memory. If it fails, use /mode mapped.\n");
         }
         qt_out("  Loading ...\n");
         $t0 = clock();
         $loaded = null;
         if ($mode == "stream") { $loaded = ooc.load_gguf_stream($path, {"direct": _envd("BTEXT_DIRECT", "0") == "1"}); }
+        else if ($mode == "mapped") { $loaded = ooc.load_gguf_mapped($path, {}); }
         else { $loaded = gg.load_gguf($path, "quantized"); }
         $tok = gg.gguf_tokenizer($loaded["gguf"]);
         $stops = [];
@@ -138,10 +151,18 @@ def load_model($path, $mode_req) {
 def ask($messages) {
     $tok = $S["tok"];
     $model = $S["model"];
-    $ids = $tok.apply_chat_template($messages, true);
+    $msgs = $messages;
+    $sys = _envd("BTEXT_SYSTEM", "");
+    if ($sys != "") { $msgs = [{"role": "system", "content": $sys}] + $messages; }
+    $ids = $tok.apply_chat_template($msgs, true);
     $max_tokens = num(_envd("BTEXT_MAX_TOKENS", "256"));
     $printed = {"n": 0};
+    $tm = {"first": 0, "last": 0, "n": 0};
     $show = def($id, $all) {
+        $now = clock();
+        if ($tm["n"] == 0) { $tm["first"] = $now; }
+        $tm["last"] = $now;
+        $tm["n"] = $tm["n"] + 1;
         $text = $tok.decode_lenient($all);
         $safe = _utf8_safe($text);
         if ($safe > $printed["n"]) {
@@ -149,16 +170,30 @@ def ask($messages) {
             $printed["n"] = $safe;
         }
     };
+    qt_stream_stats(true);
     $t1 = clock();
     $res = null;
     if ($S["draft"] != null) { $res = spec.speculative_generate($model, $S["draft"], $ids, {"max_tokens": $max_tokens, "draft_k": 4, "stop_ids": $S["stops"], "on_token": $show}); }
     else { $res = gen.generate_ids($model, $ids, {"max_tokens": $max_tokens, "temperature": 0.0, "stop_ids": $S["stops"], "on_token": $show}); }
-    $secs = (clock() - $t1) / 1000.0;
+    $t2 = clock();
     $text = $tok.decode_lenient($res["ids"]);
     if (len($text) > $printed["n"]) { qt_out(substr($text, $printed["n"], len($text) - $printed["n"])); }
     qt_out("\n");
-    if ($secs > 0 && len($res["ids"]) > 0) {
-        qt_out("  [" + str(len($res["ids"])) + " tokens, " + str(round(len($res["ids"]) / $secs * 10) / 10) + " tok/s]\n");
+    // where the time went: the prompt is processed before the first word appears
+    $n = len($res["ids"]);
+    if ($n > 0 && $tm["n"] > 0) {
+        $prefill = ($tm["first"] - $t1) / 1000.0;
+        $line = "  [prompt " + str(len($ids)) + " tokens, first word after " + str(round($prefill * 10) / 10) + " s";
+        if ($tm["n"] > 1 && $tm["last"] > $tm["first"]) {
+            $rate = ($tm["n"] - 1) / (($tm["last"] - $tm["first"]) / 1000.0);
+            $line = $line + " | then " + str($tm["n"] - 1) + " more words at " + str(round($rate * 100) / 100) + " words/s";
+        }
+        qt_out($line + "]\n");
+        if ($S["mode"] == "stream") {
+            $st = qt_stream_stats(true);
+            qt_out("  [reading from disk: waited " + str(round(nd_get($st, [0]) / 100.0) / 10) + " s, computing " + str(round(nd_get($st, [1]) / 100.0) / 10) + " s, "
+                   + gg.fmt_bytes(nd_get($st, [2])) + " read]\n");
+        }
     }
     return $text;
 }
@@ -225,12 +260,12 @@ if (choose_model($first)) {
             else if ($line == "/reset") { $messages = []; qt_out("(conversation cleared)\n"); }
             else if ($line == "/help") {
                 qt_out("/load <path>              switch to another .gguf model\n/model                    show the loaded model\n"
-                       + "/mode auto|resident|stream  how the weights are held (reloads the model)\n/reset                    forget the conversation\n/exit                     quit\n");
+                       + "/mode auto|mapped|resident|stream  how the weights are held (reloads the model)\n/reset                    forget the conversation\n/exit                     quit\n");
             }
             else if ($line == "/model") { qt_out("  " + $S["path"] + "   (" + $S["mode"] + " mode)\n"); }
             else if (len($line) >= 5 && substr($line, 0, 5) == "/mode") {
                 $m = trim(substr($line, 5, len($line)));
-                if ($m != "auto" && $m != "resident" && $m != "stream") { qt_out("  usage: /mode auto|resident|stream\n"); }
+                if ($m != "auto" && $m != "resident" && $m != "mapped" && $m != "stream") { qt_out("  usage: /mode auto|mapped|resident|stream\n"); }
                 else { if (load_model($S["path"], $m)) { $messages = []; } }
             }
             else if (len($line) >= 5 && substr($line, 0, 5) == "/load") {

@@ -63,22 +63,28 @@ $x4 = nd_random_normal([3, $t4["dims"][0]], 0.0, 1.0);
 $r4 = qt_matmul($x4, qt_from_blocks(qt_read_range($P4, $o4, $t4["dims"][1] * ($t4["dims"][0] / 32) * 18), "q4_0", $t4["dims"][0], $t4["dims"][1]));
 ok(maxdiff(qt_stream_matmul($x4, $P4, $o4, 2, $t4["dims"][0], $t4["dims"][1], 500, false), $r4) == 0, "Q4_0: streamed is bit-identical too");
 
-// float-row types against the reference-dequantized weights
+// K-quants against the reference-dequantized weights: the exact float path tightly, the default
+// int8-activation path (what llama.cpp does) to the ~1% its activation rounding costs
 $kq = gg.gguf_open($FX + "kq.gguf");
 $want = json.parse(readfile($FX + "kq.expected.json"));
 $names = ["kq4", "kq6"];
 $tys = [12, 14];
 $i = 0;
 $kok = true;
+$kfast = true;
 while ($i < 2) {
     $tt = $kq["tensors"][$names[$i]];
     $xk = nd_random_normal([2, 512], 0.0, 1.0);
-    $y = qt_stream_matmul($xk, $FX + "kq.gguf", $kq["data_offset"] + $tt["offset"], $tys[$i], 512, 6, 300, false);
     $ref = nd_matmul(nd_astype($xk, "f64"), nd_transpose(nd($want[$names[$i]], "f64"), null), null);
-    if (maxdiff($y, $ref) > 0.01) { $kok = false; }
+    $yx = qt_stream_matmul($xk, $FX + "kq.gguf", $kq["data_offset"] + $tt["offset"], $tys[$i], 512, 6, 300, false, true);
+    $yf = qt_stream_matmul($xk, $FX + "kq.gguf", $kq["data_offset"] + $tt["offset"], $tys[$i], 512, 6, 300, false, false);
+    if (maxdiff($yx, $ref) > 0.01) { $kok = false; }
+    $rel = sc(nd_sqrt(nd_sum(nd_power(nd_subtract(nd_astype($yf, "f64"), $ref, null), 2, null), null, null), null)) / sc(nd_sqrt(nd_sum(nd_power($ref, 2, null), null, null), null));
+    if ($rel > 0.03) { $kfast = false; }
     $i = $i + 1;
 }
-ok($kok, "Q4_K and Q6_K stream and match the reference-dequantized product (float path)");
+ok($kok, "Q4_K and Q6_K, exact float path: streamed product matches the reference-dequantized weights");
+ok($kfast, "Q4_K and Q6_K, default int8-activation path: within 3% (relative L2) of the reference");
 
 print("");
 print("-- errors --");

@@ -63,6 +63,29 @@ class _StreamedEmbedding extends Module {
     }
 }
 
+def _map_raw($sp) { return qt_raw_load($sp["path"], $sp["offset"], $sp["type"], $sp["K"], $sp["N"], true); }
+
+class _MappedLinear extends Module {
+    def init($raw, $bias) {
+        super();
+        this.raw = $raw;
+        this.has_bias = $bias != null;
+        if ($bias != null) { this.register("bias", bt.tensor(nd_astype($bias, bt.get_default_dtype()), false)); }
+    }
+    def forward($x) {
+        $t = bt._asT($x);
+        $y = bt.tensor(qt_raw_matmul($t.data, this.raw, false), false);
+        if (this.has_bias) { $y = bt.add($y, this.param("bias")); }
+        return $y;
+    }
+}
+class _MappedEmbedding extends Module {
+    def init($raw) { super(); this.raw = $raw; }
+    def forward($ids) {
+        return bt.tensor(nd_astype(qt_raw_rows(this.raw, nd($ids, "i64")), bt.get_default_dtype()), false);
+    }
+}
+
 def _spec($g, $name, $block, $direct) {
     $t = $g["tensors"][$name];
     if ($t == null) { throw "btext.gguf: the file has no tensor '" + $name + "'"; }
@@ -74,7 +97,14 @@ def _spec($g, $name, $block, $direct) {
 // opts: block_bytes (4194304), direct (false: bypass the page cache with
 // O_DIRECT on Linux; falls back to buffered reads if refused).
 // Returns {"model", "config", "tokenizer", "gguf"} like load_gguf.
-def load_gguf_stream($path, $opts) {
+def load_gguf_stream($path, $opts) { return _load_external($path, $opts, "stream"); }
+
+// Memory-mapped: the matrices are not copied anywhere. They are the operating system's cache of
+// the GGUF file, read in by the OS on first use and evicted by it under memory pressure. Fast
+// whenever the file fits in free RAM (no per-word disk reads); private memory use stays tiny.
+def load_gguf_mapped($path, $opts) { return _load_external($path, $opts, "mapped"); }
+
+def _load_external($path, $opts, $kind) {
     $block = 4194304;
     $direct = false;
     if ($opts != null && $opts["block_bytes"] != null) { $block = $opts["block_bytes"]; }
@@ -109,7 +139,8 @@ def load_gguf_stream($path, $opts) {
                 $old = $targets[$j][0].get($targets[$j][1]);
                 $b = null;
                 if ($old._params["bias"] != null) { $b = $old.param("bias").data; }
-                $targets[$j][0]._modules[$targets[$j][1]] = new _StreamedLinear($sp, $b);
+                if ($kind == "mapped") { $targets[$j][0]._modules[$targets[$j][1]] = new _MappedLinear(_map_raw($sp), $b); }
+                else { $targets[$j][0]._modules[$targets[$j][1]] = new _StreamedLinear($sp, $b); }
             }
             $j = $j + 1;
         }
@@ -117,11 +148,20 @@ def load_gguf_stream($path, $opts) {
     }
     $emb = $streamed["model.embed_tokens.weight"];
     if ($emb != null) {
-        $model._modules["embed"] = new _StreamedEmbedding($emb);
-        if ($cfg["tie_embeddings"]) { $model.shead = $emb; }
+        if ($kind == "mapped") {
+            $raw = _map_raw($emb);
+            $model._modules["embed"] = new _MappedEmbedding($raw);
+            if ($cfg["tie_embeddings"]) { $model.rhead = $raw; }
+        } else {
+            $model._modules["embed"] = new _StreamedEmbedding($emb);
+            if ($cfg["tie_embeddings"]) { $model.shead = $emb; }
+        }
     }
     $head = $streamed["lm_head.weight"];
-    if ($head != null) { $model._modules["lm_head"] = new _StreamedLinear($head, null); }
+    if ($head != null) {
+        if ($kind == "mapped") { $model._modules["lm_head"] = new _MappedLinear(_map_raw($head), null); }
+        else { $model._modules["lm_head"] = new _StreamedLinear($head, null); }
+    }
     $model._skip = {};
     return {"model": $model, "config": $cfg, "tokenizer": null, "gguf": $g};
 }

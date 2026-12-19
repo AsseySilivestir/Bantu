@@ -53,23 +53,28 @@ jobs:
         run: |
           $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
           $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
-          $head = "CPU: $($cpu.Name), $($cpu.NumberOfLogicalProcessors) logical cores, RAM $ram GB"
+          $head = "CPU: $($cpu.Name.Trim()), $($cpu.NumberOfLogicalProcessors) logical cores, RAM $ram GB"
           Write-Output $head
           $rows = @($head)
           function Run($kind, $mode, $thr, $L) {
             $env:THR = "$thr"; $env:MODE = $mode; $env:GG = "$PWD\${kind}_${L}L.gguf"
             $o = (& ./bantu.exe run tools/bench_7b_shape.b --quiet 2>&1 | Out-String)
-            if ($o -match "DECODE ([0-9.]+)") { return [double]$Matches[1] } else { Write-Output $o; return -1 }
+            $d = -1; $p = -1
+            if ($o -match "DECODE ([0-9.]+)") { $d = [double]$Matches[1] }
+            if ($o -match "PREFILL24 ([0-9.]+)") { $p = [double]$Matches[1] }
+            if ($d -lt 0) { Write-Output $o }
+            return @($d, $p)
           }
-          foreach ($cfg in @(@("q4_k","stream"), @("q4_0","resident"), @("q4_0","stream"))) {
-            foreach ($thr in @(1, 4)) {
+          foreach ($cfg in @(@("q4_k","mapped"), @("q4_0","mapped"), @("q4_k","stream"))) {
+            foreach ($thr in @(1, 2, 4)) {
               [void](Run $cfg[0] $cfg[1] $thr 2)          # warm the file cache
-              $d2 = Run $cfg[0] $cfg[1] $thr 2
-              $d4 = Run $cfg[0] $cfg[1] $thr 4
-              $slope = ($d4 - $d2) / 2.0
-              $fixed = $d2 - 2 * $slope
-              $est = [int]($fixed + 28 * $slope)
-              $line = "{0} {1} threads={2}: decode 2 layers {3} ms, 4 layers {4} ms -> ~{5} ms/layer + {6} ms head => ~{7} ms/token for 28 layers" -f $cfg[0], $cfg[1], $thr, [int]$d2, [int]$d4, [int]$slope, [int]$fixed, $est
+              $r2 = Run $cfg[0] $cfg[1] $thr 2
+              $r4 = Run $cfg[0] $cfg[1] $thr 4
+              $slope = ($r4[0] - $r2[0]) / 2.0;  $fixed = $r2[0] - 2 * $slope
+              $est = $fixed + 28 * $slope
+              $pslope = ($r4[1] - $r2[1]) / 2.0; $pfixed = $r2[1] - 2 * $pslope
+              $pest = $pfixed + 28 * $pslope
+              $line = "{0} {1} threads={2}: ~{3} ms/layer + {4} ms head => 28 layers: {5} ms/word = {6:N2} words/s | 24-token prompt ~{7:N1} s ({8:N1} prompt tokens/s)" -f $cfg[0], $cfg[1], $thr, [int]$slope, [int]$fixed, [int]$est, (1000.0 / [math]::Max($est, 1)), ($pest / 1000.0), (24000.0 / [math]::Max($pest, 1))
               Write-Output $line
               $rows += $line
             }

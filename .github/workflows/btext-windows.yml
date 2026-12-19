@@ -50,7 +50,7 @@ jobs:
         run: |
           fail=0
           summary=""
-          for t in btext_llm_test btext_tokenizer_test btext_lora_test btext_gguf_test btext_ooc_test; do
+          for t in btext_llm_test btext_tokenizer_test btext_lora_test btext_gguf_test btext_ooc_test btext_fast_test; do
             ./bantu.exe run tests/$t.b --quiet > "$t.log" 2>&1
             res=$(grep -E "PASS:" "$t.log" | tail -n1 | tr -s ' ')
             summary="$summary$t:${res:- NO RESULT}%0A"
