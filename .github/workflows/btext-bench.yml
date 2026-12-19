@@ -33,10 +33,21 @@ jobs:
           echo "using $tag"
           gh release download "$tag" -p bantu.exe --clobber
       - name: Make the 7B-shaped files
-        shell: bash
+        shell: bash {0}
         run: |
-          for k in q4_k q4_0; do for L in 2 4; do python tools/gen_7b_shape_gguf.py $k $L ${k}_${L}L.gguf tests/fixtures/btext; done; done
+          python --version
+          fail=0
+          for k in q4_k q4_0; do for L in 2 4; do
+            out=$(python tools/gen_7b_shape_gguf.py $k $L ${k}_${L}L.gguf tests/fixtures/btext 2>&1)
+            rc=$?
+            if [ $rc -ne 0 ]; then
+              fail=1
+              echo "::error title=gen $k $L rc=$rc::$(echo "$out" | tail -n 6 | tr '\n' '|' | sed 's/%/%25/g')"
+            fi
+          done; done
           ls -l *.gguf
+          exit $fail
+
       - name: Benchmark
         shell: pwsh
         run: |
