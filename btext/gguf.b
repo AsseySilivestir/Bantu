@@ -47,17 +47,70 @@ def _numel($dims) {
     return $n;
 }
 
-// Open a GGUF file: {"path", "kv", "tensors": name -> info, "data_offset"}.
+// ── split models ─────────────────────────────────────────────────────────
+// Big models are published as several files, "name-00001-of-00002.gguf", "name-00002-of-00002.gguf".
+// Every shard has its own header and data; the metadata (architecture, tokenizer) is in shard 1.
+// Returns null for an ordinary single file, else {prefix, n, total}.
+def _split_info($path) {
+    $L = len($path);
+    if ($L < 22 || substr($path, $L - 5, 5) != ".gguf") { return null; }
+    $t = substr($path, $L - 20, 15);
+    if (substr($t, 0, 1) != "-" || substr($t, 6, 4) != "-of-") { return null; }
+    $n = num(substr($t, 1, 5));
+    $total = num(substr($t, 10, 5));
+    if ($n == null || $total == null || $total < 1) { return null; }
+    return {"prefix": substr($path, 0, $L - 20), "n": $n, "total": $total};
+}
+def _pad5($n) {
+    $s = str($n);
+    while (len($s) < 5) { $s = "0" + $s; }
+    return $s;
+}
+
+// Open a GGUF file (or every shard of a split one):
+// {"path" (shard 1), "kv", "tensors": name -> info, "data_offset", "version", "shards"}.
+// Each tensor's info carries "path" and "base" (where ITS file's data section starts),
+// so a tensor is located by info["path"] and info["base"] + info["offset"].
 def gguf_open($path) {
-    $h = json.parse(qt_gguf_header($path));
-    $t = {};
-    $i = 0;
-    while ($i < len($h["tensors"])) {
-        $t[$h["tensors"][$i]["name"]] = $h["tensors"][$i];
-        $i = $i + 1;
+    $paths = [$path];
+    $sp = _split_info($path);
+    if ($sp != null && $sp["total"] > 1) {
+        $paths = [];
+        $k = 1;
+        while ($k <= $sp["total"]) {
+            $pk = $sp["prefix"] + "-" + _pad5($k) + "-of-" + _pad5($sp["total"]) + ".gguf";
+            if (!exists($pk)) {
+                throw "This model is split into " + str($sp["total"]) + " files, but '" + $pk + "' was not found.\n"
+                    + "Download every part and keep them in the same folder; then open any one of them.";
+            }
+            push($paths, $pk);
+            $k = $k + 1;
+        }
     }
-    return {"path": $path, "kv": $h["kv"], "tensors": $t, "data_offset": $h["data_offset"],
-            "version": $h["version"]};
+    $tensors = {};
+    $kv = null;
+    $dataoff = 0;
+    $version = 0;
+    $s = 0;
+    while ($s < len($paths)) {
+        $h = json.parse(qt_gguf_header($paths[$s]));
+        if ($s == 0) { $kv = $h["kv"]; $dataoff = $h["data_offset"]; $version = $h["version"]; }
+        $i = 0;
+        while ($i < len($h["tensors"])) {
+            $info = $h["tensors"][$i];
+            $info["path"] = $paths[$s];
+            $info["base"] = $h["data_offset"];
+            $tensors[$info["name"]] = $info;
+            $i = $i + 1;
+        }
+        $s = $s + 1;
+    }
+    $cnt = $kv["split.count"];
+    if ($cnt != null && $cnt > 1 && len($paths) == 1) {
+        throw "This file is one part of a model split into " + str($cnt) + " files, but its name does not follow the "
+            + "'-00001-of-0000" + str($cnt) + ".gguf' pattern, so the other parts cannot be found.";
+    }
+    return {"path": $paths[0], "kv": $kv, "tensors": $tensors, "data_offset": $dataoff, "version": $version, "shards": len($paths)};
 }
 
 def _tensor_bytes($g, $info) {
@@ -70,7 +123,7 @@ def _tensor_bytes($g, $info) {
     if ($n % $ty[1] != 0) {
         throw "btext.gguf: tensor '" + $info["name"] + "' has " + str($n) + " elements, not a whole number of " + $ty[0] + " blocks";
     }
-    return qt_read_range($g["path"], $g["data_offset"] + $info["offset"], floor($n / $ty[1]) * $ty[2]);
+    return qt_read_range($info["path"], $info["base"] + $info["offset"], floor($n / $ty[1]) * $ty[2]);
 }
 
 // A tensor as an f32 ndarray, shaped like the numpy/HF array: ggml lists dims

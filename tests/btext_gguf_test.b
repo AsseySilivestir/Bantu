@@ -204,6 +204,28 @@ ok(gg.clean_path("  \"C:\\Models\\a b.gguf\"  ") == "C:\\Models\\a b.gguf", "a p
 ok(gg.clean_path("'/home/me/m.gguf'") == "/home/me/m.gguf" && gg.clean_path("plain.gguf") == "plain.gguf", "single quotes are stripped and plain paths are left alone");
 ok(gg.fmt_bytes(1610612736) == "1.5 GB" && gg.fmt_bytes(5242880) == "5 MB", "sizes are shown in friendly units");
 
+// ── 7. split models ─────────────────────────────────────────────────────
+print("");
+print("-- a model split across several files --");
+$s1 = $FX + "gqsplit-00001-of-00002.gguf";
+$s2 = $FX + "gqsplit-00002-of-00002.gguf";
+$gs = gg.gguf_open($s1);
+ok($gs["shards"] == 2 && len(keys($gs["tensors"])) == len(keys(gg.gguf_open($FX + "gq.q8_0.gguf")["tensors"])), "opening shard 1 finds both files and merges their tensor tables");
+ok(str(gg.gguf_summary($gs)["params"]) == str(gg.gguf_summary(gg.gguf_open($FX + "gq.q8_0.gguf"))["params"]), "and the parameter count equals the unsplit model's");
+ok(gg.gguf_check($gs) == null, "the merged model passes the compatibility check");
+ok(gg.gguf_open($s2)["shards"] == 2 && gg.gguf_open($s2)["kv"]["general.architecture"] == "qwen2", "opening shard 2 works too and still reads the metadata from shard 1");
+bt.set_default_dtype("f32");
+$exs = json.parse(readfile($FX + "gq.q8_0.expected.json"));
+$whole = gg.load_gguf($FX + "gq.q8_0.gguf", "dequant")["model"].forward($exs["ids"], null, 0, false)["logits"].data;
+$split = gg.load_gguf($s1, "dequant")["model"].forward($exs["ids"], null, 0, false)["logits"].data;
+ok(maxdiff($split, $whole) == 0, "logits from the split model are bit-identical to the unsplit model's");
+$splitq = gg.load_gguf($s2, "quantized")["model"].forward($exs["ids"], null, 0, false)["logits"].data;
+$wholeq = gg.load_gguf($FX + "gq.q8_0.gguf", "quantized")["model"].forward($exs["ids"], null, 0, false)["logits"].data;
+ok(maxdiff($splitq, $wholeq) == 0, "and so are the packed int8 logits, loaded from shard 2's path");
+writefile("btext_test_tmp_alone-00001-of-00002.gguf", readfile($s1, "rb"), "wb");
+$ms = raises(def() { return gg.gguf_open("btext_test_tmp_alone-00001-of-00002.gguf"); }, "a split model with a missing part raises");
+ok(contains($ms, "split into 2 files") && contains($ms, "00002"), "  ...naming the file that is missing");
+
 print("");
 print("========================================");
 print("  PASS: " + str($R.pass) + "   FAIL: " + str($R.fail));

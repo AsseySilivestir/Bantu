@@ -67,7 +67,7 @@ def _spec($g, $name, $block, $direct) {
     $t = $g["tensors"][$name];
     if ($t == null) { throw "btext.gguf: the file has no tensor '" + $name + "'"; }
     if (len($t["dims"]) != 2) { throw "btext.gguf: tensor '" + $name + "' is not a matrix"; }
-    return {"path": $g["path"], "offset": $g["data_offset"] + $t["offset"], "type": $t["type"],
+    return {"path": $t["path"], "offset": $t["base"] + $t["offset"], "type": $t["type"],
             "K": $t["dims"][0], "N": $t["dims"][1], "block": $block, "direct": $direct};
 }
 

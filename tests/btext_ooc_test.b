@@ -104,6 +104,12 @@ $s5 = ooc.load_gguf_stream($FX + "gq.f16.gguf", {})["model"];
 $f5 = gg.load_gguf($FX + "gq.f16.gguf", "dequant")["model"];
 ok(maxdiff($s5.forward($ex["ids"], null, 0, false)["logits"].data, $f5.forward($ex["ids"], null, 0, false)["logits"].data) < 0.0001, "an F16 file streams through the float path and matches the resident model");
 
+
+// a split model streams too: each tensor is read from the shard that holds it
+$sp1 = ooc.load_gguf_stream($FX + "gqsplit-00001-of-00002.gguf", {"block_bytes": 2500})["model"];
+$whole1 = ooc.load_gguf_stream($FX + "gq.q8_0.gguf", {"block_bytes": 2500})["model"];
+ok(maxdiff($sp1.forward($ex["ids"], null, 0, false)["logits"].data, $whole1.forward($ex["ids"], null, 0, false)["logits"].data) == 0, "a SPLIT model streams from both of its files and is bit-identical to the unsplit streamed model");
+
 // ── 3. cache truncation ─────────────────────────────────────────────────
 print("");
 print("-- cache truncation --");

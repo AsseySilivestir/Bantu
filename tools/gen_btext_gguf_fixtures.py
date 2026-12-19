@@ -164,3 +164,29 @@ def write_refusals():
     w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
     print("refusal fixtures ok")
 write_refusals()
+
+
+# ── a SPLIT model, as llama.cpp's gguf-split writes it: shard 1 carries the metadata and part of
+#    the tensors; shard 2 carries the rest. Same weights as gq.q8_0.gguf, so the expected logits match. ──
+def write_split():
+    w5 = make_weights(5)
+    names = list(w5.keys())
+    first = [n for n in names if n in ("token_embd.weight", "output_norm.weight") or n.startswith("blk.0.")]
+    second = [n for n in names if n not in first]
+    for idx, group in ((1, first), (2, second)):
+        wr = gguf.GGUFWriter(f"{OUT}/gqsplit-0000{idx}-of-00002.gguf", "qwen2")
+        wr.add_uint16("split.no", idx - 1); wr.add_uint16("split.count", 2); wr.add_int32("split.tensors.count", len(names))
+        if idx == 1:
+            wr.add_block_count(NL); wr.add_embedding_length(D); wr.add_feed_forward_length(FF)
+            wr.add_head_count(NH); wr.add_head_count_kv(NKV); wr.add_layer_norm_rms_eps(CFG["rms_norm_eps"])
+            wr.add_rope_freq_base(CFG["rope_theta"]); wr.add_context_length(512)
+            wr.add_token_list([f"t{i}" for i in range(V)]); wr.add_token_merges(["t1 t2", "t3 t4"])
+        for k in group:
+            a32 = w5[k].astype(np.float32)
+            if k.endswith(".weight") and w5[k].ndim == 2:
+                wr.add_tensor(k, quantize(a32, QT.Q8_0), raw_dtype=QT.Q8_0)
+            else:
+                wr.add_tensor(k, a32)
+        wr.write_header_to_file(); wr.write_kv_data_to_file(); wr.write_tensors_to_file(); wr.close()
+    print("split fixtures ok:", len(first), "+", len(second), "tensors")
+write_split()

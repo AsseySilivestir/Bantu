@@ -92,6 +92,7 @@ def load_model($path, $mode_req) {
         qt_out("  Size:    " + str(round($sum["params"] / 10000000.0) / 100) + " billion parameters, " + str($sum["layers"]) + " layers, "
                + gg.fmt_bytes($sum["file_bytes"]) + " on disk\n");
         qt_out("  Weights: " + $sum["types"] + "\n");
+        if ($g["shards"] > 1) { qt_out("  Files:   split into " + str($g["shards"]) + " parts (all found)\n"); }
         $budget = num(_envd("BTEXT_MEMORY_MB", "3072")) * 1048576;
         $mode = $mode_req;
         if ($mode == "auto" || $mode == "" || $mode == null) {
