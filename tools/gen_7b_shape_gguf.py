@@ -5,9 +5,9 @@ from gguf import GGMLQuantizationType as QT
 kind, NL, out, OUTD = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 D,NH,NKV,FF,V=3584,28,4,18944,152064; HD=D//NH
 r=np.random.default_rng(5)
-vocab=json.load(open(f"{OUTD}/tok.vocab.json")); toks=[None]*len(vocab)
+vocab=json.load(open(f"{OUTD}/tok.vocab.json", encoding="utf-8")); toks=[None]*len(vocab)
 for t,i in vocab.items(): toks[i]=t
-merges=[l.rstrip("\n") for l in open(f"{OUTD}/tok.merges.txt") if l.strip() and not l.startswith("#")]
+merges=[l.rstrip("\n") for l in open(f"{OUTD}/tok.merges.txt", encoding="utf-8") if l.strip() and not l.startswith("#")]
 w=gguf.GGUFWriter(out,"qwen2")
 w.add_block_count(NL); w.add_embedding_length(D); w.add_feed_forward_length(FF); w.add_head_count(NH); w.add_head_count_kv(NKV)
 w.add_token_list(toks); w.add_token_merges(merges)
