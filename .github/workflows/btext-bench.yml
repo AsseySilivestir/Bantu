@@ -1,0 +1,66 @@
+name: btext-bench
+
+# Speed of a Qwen2.5-7B-SHAPED model (random weights, real layer sizes) on a Windows runner,
+# at 1 and 4 threads. Runs when the benchmark files change.
+
+on:
+  push:
+    branches: [btext-llm]
+    paths:
+      - "tools/bench_7b_shape.b"
+      - "tools/gen_7b_shape_gguf.py"
+      - ".github/workflows/btext-bench.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install gguf numpy
+      - name: Get bantu.exe from the latest installer build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --limit 20 --json tagName --jq '[.[] | select(.tagName | startswith("qwen-chat-win-"))][0].tagName')
+          echo "using $tag"
+          gh release download "$tag" -p bantu.exe --clobber
+      - name: Make the 7B-shaped files
+        shell: bash
+        run: |
+          for k in q4_k q4_0; do for L in 2 4; do python tools/gen_7b_shape_gguf.py $k $L ${k}_${L}L.gguf tests/fixtures/btext; done; done
+          ls -l *.gguf
+      - name: Benchmark
+        shell: pwsh
+        run: |
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
+          $head = "CPU: $($cpu.Name), $($cpu.NumberOfLogicalProcessors) logical cores, RAM $ram GB"
+          Write-Output $head
+          $rows = @($head)
+          function Run($kind, $mode, $thr, $L) {
+            $env:THR = "$thr"; $env:MODE = $mode; $env:GG = "$PWD\${kind}_${L}L.gguf"
+            $o = (& ./bantu.exe run tools/bench_7b_shape.b --quiet 2>&1 | Out-String)
+            if ($o -match "DECODE ([0-9.]+)") { return [double]$Matches[1] } else { Write-Output $o; return -1 }
+          }
+          foreach ($cfg in @(@("q4_k","stream"), @("q4_0","resident"), @("q4_0","stream"))) {
+            foreach ($thr in @(1, 4)) {
+              [void](Run $cfg[0] $cfg[1] $thr 2)          # warm the file cache
+              $d2 = Run $cfg[0] $cfg[1] $thr 2
+              $d4 = Run $cfg[0] $cfg[1] $thr 4
+              $slope = ($d4 - $d2) / 2.0
+              $fixed = $d2 - 2 * $slope
+              $est = [int]($fixed + 28 * $slope)
+              $line = "{0} {1} threads={2}: decode 2 layers {3} ms, 4 layers {4} ms -> ~{5} ms/layer + {6} ms head => ~{7} ms/token for 28 layers" -f $cfg[0], $cfg[1], $thr, [int]$d2, [int]$d4, [int]$slope, [int]$fixed, $est
+              Write-Output $line
+              $rows += $line
+            }
+          }
+          Write-Output "::notice title=speed-7b-shape::$($rows -join '%0A')"

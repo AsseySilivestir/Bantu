@@ -8,7 +8,11 @@ after the one-time model download.
 Start it from the Start menu ("Qwen Chat") or by double-clicking Qwen-Chat.bat.
 
 CHOOSING A MODEL
-The program asks "Model path>". Type or paste the path of a .gguf file, or drag the file
+DIRECT PATH: drag a .gguf file onto Qwen-Chat.bat (in the install folder), or run
+  Qwen-Chat.bat "D:\models\qwen2.5-7b-instruct-q4_k_m.gguf"
+and it loads that model without asking.
+
+Otherwise the program asks "Model path>". Type or paste the path of a .gguf file, or drag the file
 into the window. It remembers your choice; next time just press Enter. It works with any
 model of the Qwen2 family (Qwen2, Qwen2.5, Qwen2.5-Coder ... from 0.5B up to 72B) in the
 common GGUF formats (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q6_K, F16, F32).
