@@ -80,3 +80,4 @@ jobs:
             }
           }
           Write-Output "::notice title=speed-7b-shape::$($rows -join '%0A')"
+# rerun against the latest installer build
