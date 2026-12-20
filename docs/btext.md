@@ -41,30 +41,11 @@ the usual "binary is older than the code" hint.
   Hugging Face on text with non-ASCII digits, punctuation or spaces (`…`, `，`, NBSP, emoji
   next to ASCII). Decoding is unaffected (byte-exact either way).
 
-## Measured cost (this sandbox: 1 core, no SIMD intrinsics, interpreter built -O2)
+## Measured cost
 
-Random-weight files with Qwen2.5-0.5B's exact shapes (24 layers, d=896, 14/2 heads, ff 4864,
-vocab 151,936), loaded with `load_gguf(path, "quantized")`:
-
-| | file | load | peak RSS | decode / token | prefill 16 tok |
-|---|---|---|---|---|---|
-| Q8_0 | 525 MB | 0.54 s | **558 MB** | **408 ms** (~2.5 tok/s) | 1.3 s |
-| Q4_0 | 278 MB | 0.28 s | **319 MB** | **384 ms** (~2.6 tok/s) | 2.3 s |
-| f32 (safetensors path; extrapolated from 2- and 4-layer runs, not run at full size) | ~1 GB | — | not measured (the f32 weights alone are ~2 GB) | ~1.2 s (~0.8 tok/s) | — |
-
-So quantized decode is roughly 3x faster than f32 and the memory fits the spec's budget
-(< 800 MB load for the 0.5B Q4 model: 319 MB). The spec's **5 tokens/s is not reached**: each
-layer still costs ~19 ms per token after quantization (slope between 2- and 6-layer runs),
-which is probably interpreter overhead in the per-head attention loop and cache
-concatenation (not profiled) and which quantization does not touch; reaching 5 tok/s needs multiple cores
-(`nd_set_threads`; the machine here has one), SIMD, or the AOT graph compiler (§7.1). Q4 is
-slower than Q8 at prefill because nibble unpacking is scalar here. Accuracy: int8 matmul
-relative error ~0.75%, int4 ~9% on Gaussian weights; whole-model logits differ from the
-dequantized model by ~3% (Q8_0) and ~6% (Q4_0) on the tiny test model, with identical
-next-token predictions for Q8_0. The weights in these files are random, so *speed and memory*
-are real measurements and *quality* is not.
-
-Tokenizer: ~165 KB/s on new text.
+See `docs/btext-performance.md` for the audit, the benchmarks (before/after, 1/2/4 threads, memory) and the
+reasons a 7B Q4_K_M cannot reach 7 words/s on a 2-core laptop. Headline numbers (4-core Windows runner):
+Qwen2.5-0.5B Q4_0 **10.5 words/s**; 7B-shaped Q4_K layers, memory-mapped, **0.77 s/word** (was 8.4 s).
 
 ## Not done, and why
 
