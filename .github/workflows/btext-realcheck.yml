@@ -1,0 +1,57 @@
+name: btext-realcheck
+
+# Real-model check: the phone reported random text from Qwen2.5-0.5B-Instruct FP16 (memory-mapped mode).
+# This runs the same file and mode on a Windows runner, next to a known-good Q4_0 file, with a question
+# whose answer is known. Output and the expected word are reported as annotations.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [btext-llm]
+    paths:
+      - ".github/workflows/btext-realcheck.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  realcheck:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the engine (latest Windows build)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --limit 30 --json tagName --jq '[.[] | select(.tagName | startswith("qwen-chat-win-"))][0].tagName')
+          echo "engine from $tag"
+          gh release download "$tag" -p bantu.exe --clobber
+      - name: Download the models
+        shell: bash
+        run: |
+          mkdir -p models
+          curl -L --fail --retry 3 -o models/qwen-fp16.gguf "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-fp16.gguf"
+          curl -L --fail --retry 3 -o models/qwen-q4_0.gguf "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf"
+          ls -l models
+      - name: Ask the same question in each mode
+        shell: pwsh
+        run: |
+          $q = "What is the capital of France? Answer in one word."
+          $cases = @(
+            @("models\qwen-q4_0.gguf", "mapped"),
+            @("models\qwen-fp16.gguf", "mapped"),
+            @("models\qwen-fp16.gguf", "resident"),
+            @("models\qwen-fp16.gguf", "stream"))
+          foreach ($c in $cases) {
+            $env:BTEXT_MODEL = (Resolve-Path $c[0]).Path
+            $env:BTEXT_MODE = $c[1]
+            $env:BTEXT_MAX_TOKENS = "24"
+            $env:BTEXT_TEMP = "0"
+            $env:BTEXT_PROMPT = $q
+            $out = (& .\bantu.exe run btext\app.b --quiet 2>&1 | Out-String)
+            $ok = $out -match "Paris"
+            $line = "[$($c[0]) / $($c[1])] Paris=$ok :: " + (($out -split "`n" | Where-Object { $_ -notmatch "Loading|Ready in|Model|Size|Weights|Memory|Files|Note" }) -join " | ")
+            Write-Output "::notice title=realcheck::$($line.Substring(0, [math]::Min(900, $line.Length)) -replace '%','%25')"
+          }
