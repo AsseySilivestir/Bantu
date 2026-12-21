@@ -47,7 +47,7 @@ jobs:
           $u = "http://127.0.0.1:17999"
           $sys = "You are SplannesAI, a helpful, friendly and concise assistant."
           function Reply($msgs, $temp, $topp) {
-            $st = Invoke-RestMethod "$u/api/chat/start" -Method Post -Headers $h -ContentType "application/json" -Body (@{ messages = $msgs; system = $sys; max_tokens = 30; temperature = $temp; top_p = $topp } | ConvertTo-Json -Depth 6) -TimeoutSec 900
+            $st = Invoke-RestMethod "$u/api/chat/start" -Method Post -Headers $h -ContentType "application/json" -Body (@{ messages = $msgs; system = $sys; max_tokens = 60; temperature = $temp; top_p = $topp } | ConvertTo-Json -Depth 6) -TimeoutSec 900
             $text = $st.delta; $sid = $st.sid; $done = $st.done
             while (-not $done) {
               $n = Invoke-RestMethod "$u/api/chat/next" -Method Post -Headers $h -ContentType "application/json" -Body (@{ sid = $sid; n = 1 } | ConvertTo-Json) -TimeoutSec 900
@@ -79,5 +79,12 @@ jobs:
           Show "fp16-turn2-fresh" ($fresh.text + "  [reused " + $fresh.stats.reused_tokens + "]")
           if ($reuse.text -eq $fresh.text) { Write-Output "::notice title=reuse-check::reused cache gives the SAME reply as a fresh computation" } else { Write-Output "::error title=reuse-check::reused cache gives a DIFFERENT reply" }
           if ($fresh.text -match "Rome") { Write-Output "::notice title=turn2-answer::Rome" } else { Write-Output "::warning title=turn2-answer::no Rome" }
+          # 4) a longer, sampled chat reply, the way everyday chat runs (temperature 0.7, top-p 0.9)
+          $long = @(@{ role = "user"; content = "Tell me in two or three sentences why the sea is salty." })
+          $s1 = Reply $long 0.7 0.9
+          Show "fp16-sampled-long" $s1.text
+          # 5) the same with greedy decoding, for comparison
+          $s2 = Reply $long 0.0 1.0
+          Show "fp16-greedy-long" $s2.text
           Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
           Get-Content srv.err -ErrorAction SilentlyContinue | Select-Object -Last 15
