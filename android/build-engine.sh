@@ -57,8 +57,11 @@ LIBCXX_STATIC="$(find "$NDK" -name libc++_static.a -path "*aarch64*" | head -n 1
 LIBCXXABI="$(find "$NDK" -name libc++abi.a -path "*aarch64*" | head -n 1)"
 echo "static C++: $LIBCXX_STATIC"
 test -n "$LIBCXX_STATIC" && test -n "$LIBCXXABI"
-"$CXX" -pie -o "$OUT/bantu" $OBJS "$OUT/prefix/lib/libcurl.a" "$OUT/prefix/lib/libsqlite3.a" \
-  "$LIBCXX_STATIC" "$LIBCXXABI" -lm -ldl
+LIBUNWIND="$(find "$NDK" -name libunwind.a -path "*aarch64*" | head -n 1)"
+echo "unwind: $LIBUNWIND"
+# -nostdlib++ drops the driver's default shared libc++ (libc++_shared.so is NOT on the phone)
+"$CXX" -pie -nostdlib++ -o "$OUT/bantu" $OBJS "$OUT/prefix/lib/libcurl.a" "$OUT/prefix/lib/libsqlite3.a" \
+  "$LIBCXX_STATIC" "$LIBCXXABI" ${LIBUNWIND:+"$LIBUNWIND"} -lm -ldl
 "$STRIP" "$OUT/bantu"
 
 # ── into the app ──
