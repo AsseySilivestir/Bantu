@@ -1,0 +1,92 @@
+name: btext-apk
+
+# Builds the SplannesAI Android app: the Bantu engine for arm64 (NDK), the Bantu sources as assets,
+# and the APK (Gradle). Publishes the APK as a pre-release asset.
+
+on:
+  push:
+    branches: [btext-llm]
+    paths:
+      - "android/**"
+      - "bantu-src/**"
+      - "btext/**"
+      - "btorch/**"
+      - "numba/**"
+      - "gui/**"
+      - ".github/workflows/btext-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Android NDK
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r26d
+          add-to-path: false
+
+      - name: Build the engine for arm64 (sqlite3, curl, bantu)
+        shell: bash
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          bash android/build-engine.sh
+          ls -l android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Quick ARM64 check of the engine's NEON kernels (QEMU)
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu qemu-user
+          cd bantu-src/compiler/tests
+          aarch64-linux-gnu-g++ -std=c++17 -O2 -static -I ../src qneon_test.cpp -o /tmp/qneon_test
+          qemu-aarch64 /tmp/qneon_test
+
+      - name: Set up Java and Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK platform and build tools
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" >/dev/null
+
+      - name: Build the APK
+        shell: bash
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: "1.0.${{ github.run_number }}"
+        run: |
+          cd android
+          gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SplannesAI-debug.apk"
+          ls -l "$GITHUB_WORKSPACE/SplannesAI-debug.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SplannesAI-debug-apk
+          path: SplannesAI-debug.apk
+
+      - name: Publish the APK as a pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="splannes-apk-${{ github.run_number }}"
+          gh release create "$tag" SplannesAI-debug.apk --prerelease --target "${{ github.sha }}" \
+            --title "SplannesAI for Android - build ${{ github.run_number }}" \
+            --notes "Install with: adb install -r SplannesAI-debug.apk, or copy it to the phone and open it (allow installs from this source). Arm64 phones, Android 8.0 or newer. Built and checked in CI."

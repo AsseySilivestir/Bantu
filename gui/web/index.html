@@ -254,7 +254,7 @@ body[data-screen="chat"] #app{display:grid}
       <input id="pathInput" spellcheck="false" autocomplete="off" placeholder="C:\Users\you\models\qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf">
       <button class="btn secondary" id="browseBtn"><svg><use href="#i-file"/></svg>Browse…</button>
     </div>
-    <p class="hint">Paste the path, or press Browse. For a model split into several files, choose the first part; the others are found automatically.</p>
+    <p class="hint">Press Browse to choose a file, or paste the path. For a model split into several files, choose the first part; the others are found automatically.</p>
     <div class="inspect" id="inspectBox"></div>
     <button class="btn primary" id="loadBtn" disabled>Load model</button>
   </div>
@@ -459,7 +459,10 @@ async function checkPath() {
 let pathTimer;
 $("pathInput").addEventListener("input", () => { clearTimeout(pathTimer); pathTimer = setTimeout(checkPath, 450); });
 $("pathInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(pathTimer); checkPath().then(() => { if (!$("loadBtn").disabled) loadModel(); }); } });
+// Android: the app's own file picker copies the model into the app and reports its path back here
+window.onAndroidModel = (path) => { $("pathInput").value = path; checkPath(); toast("Model copied to the phone"); };
 $("browseBtn").onclick = async () => {
+  if (window.Android) { Android.pickModel(); return; }
   if (!appState.can_browse) { toast("The file dialog is only available on Windows. Paste the path instead."); $("pathInput").focus(); return; }
   const r = await api("/api/browse", {});
   if (r.path) { $("pathInput").value = r.path; checkPath(); }
