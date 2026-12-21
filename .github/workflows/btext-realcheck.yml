@@ -34,7 +34,7 @@ jobs:
           mkdir -p models
           curl -L --fail --retry 3 -o models/qwen-fp16.gguf "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-fp16.gguf"
           curl -L --fail --retry 3 -o models/qwen-q4_0.gguf "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf"
-      - name: The phone's path: server API, default settings
+      - name: "The phone path - server API, default settings"
         shell: pwsh
         run: |
           $env:SPLANNES_PORT = "17999"
