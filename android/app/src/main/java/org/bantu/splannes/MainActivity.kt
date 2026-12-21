@@ -49,7 +49,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        status = TextView(this).apply { textSize = 16f; setPadding(48, 200, 48, 48) }
+        status = TextView(this).apply { textSize = 14f; setPadding(40, 120, 40, 40); setTextIsSelectable(true) }
         setContentView(status)
         status.text = "Preparing SplannesAI…"
         io.execute {
@@ -61,7 +61,8 @@ class MainActivity : Activity() {
                 ui.post { showWeb(token) }
             } catch (e: Exception) {
                 Log.e(TAG, "start failed", e)
-                ui.post { status.text = "SplannesAI could not start.\n\n${e.message}\n\nDetails: ${File(dir, "server.log").path}" }
+                val report = "SplannesAI could not start.\n\n${e.message}\n\n--- engine log (last lines) ---\n${tailOf(File(dir, "server.log"))}"
+                ui.post { status.text = report }
             }
         }
     }
@@ -93,8 +94,10 @@ class MainActivity : Activity() {
     private fun pageUrl(): String = "http://127.0.0.1:$PORT/#t=$pageToken"
 
     /** The token file appears before the server listens: wait until the server really answers. */
+    private var lastPingError = "no attempt made"
+
     private fun waitForServer(token: String) {
-        val until = System.currentTimeMillis() + 90_000
+        val until = System.currentTimeMillis() + 60_000
         while (System.currentTimeMillis() < until) {
             try {
                 val c = URL("http://127.0.0.1:$PORT/api/ping").openConnection() as HttpURLConnection
@@ -104,12 +107,13 @@ class MainActivity : Activity() {
                 val code = c.responseCode
                 c.disconnect()
                 if (code == 200) return
+                lastPingError = "HTTP $code"
             } catch (e: Exception) {
-                // not listening yet
+                lastPingError = "${e.javaClass.simpleName}: ${e.message}"
             }
             Thread.sleep(300)
         }
-        throw IllegalStateException("the engine is running but does not answer on port $PORT (see server.log)")
+        throw IllegalStateException("the engine is running but does not answer on port $PORT.\nLast error: $lastPingError")
     }
 
     /** Copies gui/, btext/, btorch/, numba/ from the app's assets into storage (once per app version). */
@@ -192,6 +196,12 @@ class MainActivity : Activity() {
             if (c.moveToFirst()) return c.getString(0).replace(Regex("[\\\\/:*?\"<>|]"), "_")
         }
         return "model-${System.currentTimeMillis()}.gguf"
+    }
+
+    private fun tailOf(f: File, lines: Int = 40): String {
+        if (!f.exists()) return "(no log was written: the engine did not start)"
+        val all = f.readLines()
+        return if (all.isEmpty()) "(the log is empty)" else all.takeLast(lines).joinToString("\n")
     }
 
     private fun jsString(s: String): String = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
