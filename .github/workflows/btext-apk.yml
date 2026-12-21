@@ -38,8 +38,24 @@ jobs:
         env:
           NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: |
-          bash android/build-engine.sh
+          mkdir -p android/build-deps
+          set -o pipefail
+          bash android/build-engine.sh 2>&1 | tee android/build-deps/build.log
           ls -l android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Report the engine build error (when it failed)
+        if: failure()
+        shell: bash
+        run: |
+          f=android/build-deps/build.log
+          if [ -f "$f" ]; then
+            grep -n -i -E "error|fatal|undefined|no such|cannot|failed" "$f" | head -n 30 | while IFS= read -r l; do
+              echo "::error title=engine build::$(echo "$l" | cut -c1-400 | sed 's/%/%25/g')"
+            done
+            tail -n 25 "$f" | while IFS= read -r l; do echo "::warning title=build tail::$(echo "$l" | cut -c1-400 | sed 's/%/%25/g')"; done
+          else
+            echo "::error title=engine build::the build script did not start"
+          fi
 
       - name: Quick ARM64 check of the engine's NEON kernels (QEMU)
         shell: bash
