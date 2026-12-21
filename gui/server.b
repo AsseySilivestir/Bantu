@@ -207,6 +207,15 @@ route("POST", "/api/bye", def($req, $res) {
     exit(0);
 });
 
+// CPU threads for the matrix math (1..8). Lets the window compare speeds without a restart.
+route("POST", "/api/threads", def($req, $res) {
+    $n = _num($req.body["n"], 0);
+    if ($n < 0) { $n = 0; }
+    if ($n > 16) { $n = 16; }
+    nd_set_threads($n);
+    $res.json({"ok": true, "threads": nd_get_threads()});
+});
+
 route("GET", "/api/state", def($req, $res) {
     $s = load_settings();
     $si = qt_sysinfo();

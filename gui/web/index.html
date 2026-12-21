@@ -308,6 +308,11 @@ body[data-screen="chat"] #app{display:grid}
   <div class="field"><label>Creativity <span id="vTemp"></span></label><input type="range" id="sTemp" min="0" max="1.5" step="0.05"><small>0 = always the most likely word (precise). Higher = more varied.</small></div>
   <div class="field"><label>Top-p <span id="vTopp"></span></label><input type="range" id="sTopp" min="0.1" max="1" step="0.05"></div>
   <div class="field"><label>Maximum reply length <span id="vMax"></span></label><input type="range" id="sMax" min="32" max="2048" step="32"><small>In tokens (about ¾ of a word each).</small></div>
+  <div class="field"><label>Speed (CPU cores used) <span id="vThr"></span></label>
+    <div class="row" style="gap:6px" id="thrRow">
+      <button class="btn secondary" data-n="1">1</button><button class="btn secondary" data-n="2">2</button><button class="btn secondary" data-n="4">4</button><button class="btn secondary" data-n="8">8</button><button class="btn secondary" data-n="0">Auto</button>
+    </div>
+    <small>Try 2, 4 and 8 and compare the tokens/s shown after each reply. Phones with fast and slow cores are often fastest with the fast cores only.</small></div>
   <div class="field"><label>Instructions for the AI</label><textarea id="sSys"></textarea><small>A short instruction is faster: it is read again at the start of every chat.</small></div>
 </aside>
 
@@ -621,6 +626,13 @@ $("sTemp").oninput = (e) => { settings.temperature = +e.target.value; $("vTemp")
 $("sTopp").oninput = (e) => { settings.top_p = +e.target.value; $("vTopp").textContent = settings.top_p; saveSettings(); };
 $("sMax").oninput = (e) => { settings.max_tokens = +e.target.value; $("vMax").textContent = settings.max_tokens; saveSettings(); };
 $("sSys").oninput = (e) => { settings.system = e.target.value; saveSettings(); };
+// speed: applied to the engine right away and remembered
+async function setThreads(n) {
+  const r = await api("/api/threads", { n });
+  if (r.ok) { settings.threads = n; saveSettings(); showThreads(r.threads); toast("Speed: " + (n === 0 ? "auto" : n + " core" + (n > 1 ? "s" : ""))); }
+}
+function showThreads(t) { $("vThr").textContent = t + " in use"; document.querySelectorAll("#thrRow button").forEach((b) => b.classList.toggle("primary", +b.dataset.n === settings.threads)); }
+document.querySelectorAll("#thrRow button").forEach((b) => (b.onclick = () => setThreads(+b.dataset.n)));
 
 // ───────────── start-up and lifecycle ─────────────
 async function boot() {
@@ -631,7 +643,9 @@ async function boot() {
   setInterval(() => api("/api/ping").catch(() => {}), 4000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) api("/api/ping").catch(() => {}); });
   addEventListener("pagehide", () => navigator.sendBeacon("/api/closing?t=" + TOKEN, ""));
+  if (settings.threads === undefined) { settings.threads = window.Android ? 2 : 0; saveSettings(); }
   if (st.model) { modelInfo = st.model; enterChat(); }
+  setThreads(settings.threads).catch(() => {});
 }
 boot();
 </script>
