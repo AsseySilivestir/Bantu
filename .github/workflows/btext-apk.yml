@@ -74,12 +74,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK platform and build tools
         shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" >/dev/null
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK at $SDK"; ls "$SDK" || true
+          SM="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)"
+          [ -z "$SM" ] && SM="$(ls "$SDK"/cmdline-tools/bin/sdkmanager 2>/dev/null | head -n 1)"
+          echo "sdkmanager: $SM"
+          yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+          "$SM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" "platform-tools" 2>&1 | tail -n 5
+          echo "sdk.dir=$SDK" > android/local.properties
 
       - name: Build the APK
         shell: bash
