@@ -62,6 +62,9 @@
 #endif
 #include <chrono>
 #include <filesystem>
+#if defined(__aarch64__)
+#include "quant_neon.hpp"
+#endif
 #include <map>
 #include <mutex>
 #if defined(__x86_64__) || defined(_M_X64)
@@ -894,6 +897,14 @@ inline bool detectAvx2() {
 }
 #endif
 inline bool& simdEnabledCell() { static bool v = true; return v; }
+// NEON is part of every ARM64 CPU, so on aarch64 the fast path is always available (unless disabled).
+inline bool useNeon() {
+#if defined(__aarch64__)
+    return simdEnabledCell();
+#else
+    return false;
+#endif
+}
 inline bool useAvx2() {
 #if defined(BT_X86)
     static const bool has = detectAvx2();
@@ -1025,6 +1036,7 @@ inline void matmulRows(size_t ty, const uint8_t* base, size_t nrows, size_t rowB
     const size_t M = A.M, G = K / 32, NB = K / 256;
     const bool q8k = !A.kq.empty();
     const bool avx2 = useAvx2();
+    const bool neon = useNeon();
     const size_t CH = 8, nChunks = (nrows + CH - 1) / CH;
     parallelFor(nChunks, [&](size_t c) {
         std::vector<float> row;
@@ -1038,6 +1050,13 @@ inline void matmulRows(size_t ty, const uint8_t* base, size_t nrows, size_t rowB
             if (usesInt32Groups(ty)) {
                 for (size_t m = 0; m < M; m++) {
                     const int8_t* xr = &A.xq[m * K];
+#if defined(__aarch64__)
+                    if (neon) {
+                        y[m * N + n] = (ty == 8) ? qneon::q0Row<34, false>(rp, G, xr, &A.xs[m * G], halfToFloat)
+                                                 : qneon::q0Row<18, true>(rp, G, xr, &A.xs[m * G], halfToFloat);
+                        continue;
+                    }
+#endif
 #if defined(BT_X86)
                     if (avx2) {
                         y[m * N + n] = (ty == 8) ? dotQ80Row_avx2(rp, G, xr, &A.xs[m * G]) : dotQ40Row_avx2(rp, G, xr, &A.xs[m * G]);
@@ -1071,6 +1090,18 @@ inline void matmulRows(size_t ty, const uint8_t* base, size_t nrows, size_t rowB
                     y[m * N + n] = acc;
                 }
             } else if (q8k) {
+#if defined(__aarch64__)
+                if (neon) {
+                    if (ty == 12) unpackQ4K(rp, NB, ku); else unpackQ6K(rp, NB, ku);
+                    for (size_t m = 0; m < M; m++) {
+                        const int8_t* aq = &A.kq[m * K];
+                        y[m * N + n] = (ty == 12)
+                            ? qneon::q4KRow(ku.w.data(), ku.sc.data(), ku.mn.data(), ku.d.data(), ku.dmin.data(), NB, aq, &A.kd[m * NB], &A.kb[m * (K / 16)])
+                            : qneon::q6KRow(ku.w.data(), ku.sc.data(), ku.d.data(), NB, aq, &A.kd[m * NB]);
+                    }
+                    continue;
+                }
+#endif
 #if defined(BT_X86)
                 if (avx2) {
                     if (ty == 12) unpackQ4K_avx2(rp, NB, ku); else unpackQ6K(rp, NB, ku);
@@ -1541,7 +1572,13 @@ inline Value kernel_set_simd(std::vector<Value> a) {
     if (!a.empty() && a[0].isBool()) simdEnabledCell() = a[0].boolVal;
     return Value(prev);
 }
-inline Value kernel_simd(std::vector<Value>) { return Value(std::string(useAvx2() ? "avx2" : "scalar")); }
+inline Value kernel_simd(std::vector<Value>) {
+#if defined(__aarch64__)
+    return Value(std::string(useNeon() ? "neon" : "scalar"));
+#else
+    return Value(std::string(useAvx2() ? "avx2" : "scalar"));
+#endif
+}
 
 // qt_sysinfo() -> [total_ram_mb, available_ram_mb, logical_cores]; 0 where unknown
 inline Value kernel_sysinfo(std::vector<Value>) {
