@@ -103,3 +103,4 @@ bantu-codesign.*
 # v1.4.0 release staging (built artifacts, uploaded to GitHub Release)
 release/
 btext_test_tmp_*
+data/

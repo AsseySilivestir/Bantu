@@ -52,6 +52,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <commdlg.h>
 #include <malloc.h>
 #else
 #include <stdlib.h>
@@ -60,6 +61,7 @@
 #include <sys/stat.h>
 #endif
 #include <chrono>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #if defined(__x86_64__) || defined(_M_X64)
@@ -1449,6 +1451,90 @@ inline Value kernel_attention(std::vector<Value> a) {
     return finishY(ctx, T, qc, true, "qt_attention");
 }
 
+// ── helpers for desktop apps ────────────────────────────────────────────────
+// qt_pick_file(title?, description?, pattern?) -> path | null   (Windows: the native Open dialog,
+//   owned by the foreground window so it appears on top; null if cancelled or not on Windows)
+inline Value kernel_pick_file(std::vector<Value> a) {
+#if defined(_WIN32)
+    auto w = [](const std::string& u) {
+        const int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
+        std::wstring r((size_t)(n > 0 ? n : 1), L'\0');
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, &r[0], n);
+        r.resize(wcslen(r.c_str()));
+        return r;
+    };
+    const std::string title = a.size() > 0 && a[0].isString() ? a[0].stringVal : "Choose a file";
+    const std::string desc  = a.size() > 1 && a[1].isString() ? a[1].stringVal : "GGUF models (*.gguf)";
+    const std::string pat   = a.size() > 2 && a[2].isString() ? a[2].stringVal : "*.gguf";
+    std::wstring filter = w(desc); filter.push_back(L'\0'); filter += w(pat); filter.push_back(L'\0');
+    filter += L"All files (*.*)"; filter.push_back(L'\0'); filter += L"*.*"; filter.push_back(L'\0');
+    typedef BOOL (WINAPI *PFN)(LPOPENFILENAMEW);
+    HMODULE lib = LoadLibraryW(L"comdlg32.dll");
+    if (!lib) return Value();
+    PFN fn = (PFN)GetProcAddress(lib, "GetOpenFileNameW");
+    if (!fn) return Value();
+    std::vector<wchar_t> file(32768, L'\0');
+    const std::wstring wt = w(title);
+    OPENFILENAMEW ofn; std::memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetForegroundWindow();
+    ofn.lpstrFilter = filter.c_str();
+    ofn.lpstrFile = file.data(); ofn.nMaxFile = (DWORD)file.size();
+    ofn.lpstrTitle = wt.c_str();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (!fn(&ofn)) return Value();
+    const int n = WideCharToMultiByte(CP_UTF8, 0, file.data(), -1, nullptr, 0, nullptr, nullptr);
+    std::string out((size_t)(n > 0 ? n : 1), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, file.data(), -1, &out[0], n, nullptr, nullptr);
+    out.resize(std::strlen(out.c_str()));
+    return Value(out);
+#else
+    (void)a;
+    return Value();
+#endif
+}
+
+// qt_list_files(dir, extension, depth?) -> [{path, name, size}] (extension like ".gguf", case-insensitive;
+//   looks `depth` folders deep, default 2; at most 500 entries; a missing folder gives an empty list)
+inline Value kernel_list_files(std::vector<Value> a) {
+    needQ(a, 2, "qt_list_files(dir, extension, depth?)");
+    if (!a[0].isString() || !a[1].isString()) throw std::runtime_error("qt_list_files: dir and extension must be strings");
+    const int maxDepth = (a.size() > 2 && a[2].isNumber()) ? (int)a[2].numberVal : 2;
+    std::string ext = a[1].stringVal;
+    for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+    std::vector<Value> out;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::u8path(a[0].stringVal);
+    if (!fs::is_directory(root, ec)) return Value(out);
+    std::vector<std::pair<fs::path, int>> stack{{root, 0}};
+    while (!stack.empty() && out.size() < 500) {
+        auto [dir, depth] = stack.back(); stack.pop_back();
+        for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end && out.size() < 500; it.increment(ec)) {
+            std::error_code e2;
+            if (it->is_directory(e2)) { if (depth + 1 < maxDepth) stack.push_back({it->path(), depth + 1}); continue; }
+            std::string name = it->path().filename().u8string();
+            std::string low = name;
+            for (char& c : low) c = (char)std::tolower((unsigned char)c);
+            if (low.size() < ext.size() || low.compare(low.size() - ext.size(), ext.size(), ext) != 0) continue;
+            ObjectMap m;
+            m["path"] = Value(it->path().u8string());
+            m["name"] = Value(name);
+            m["size"] = Value((double)it->file_size(e2));
+            out.push_back(Value(std::move(m)));
+        }
+    }
+    return Value(std::move(out));
+}
+// qt_mkdir(path) -> true if the folder exists afterwards
+inline Value kernel_mkdir(std::vector<Value> a) {
+    needQ(a, 1, "qt_mkdir(path)");
+    if (!a[0].isString()) throw std::runtime_error("qt_mkdir: path must be a string");
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(a[0].stringVal), ec);
+    return Value(std::filesystem::is_directory(std::filesystem::u8path(a[0].stringVal), ec));
+}
+
 // qt_set_simd(on) -> previous setting; qt_simd() -> "avx2" or "scalar" (what the kernels will use now)
 inline Value kernel_set_simd(std::vector<Value> a) {
     const bool prev = simdEnabledCell();
@@ -1529,6 +1615,9 @@ inline void registerQuantBuiltins(const DefineFn& define) {
     define("qt_raw_rows",     kernel_raw_rows);
     define("qt_raw_nbytes",   kernel_raw_nbytes);
     define("qt_sysinfo",      kernel_sysinfo);
+    define("qt_pick_file",    kernel_pick_file);
+    define("qt_list_files",   kernel_list_files);
+    define("qt_mkdir",        kernel_mkdir);
     define("qt_kv_new",       kernel_kv_new);
     define("qt_kv_len",       kernel_kv_len);
     define("qt_kv_truncate",  kernel_kv_truncate);

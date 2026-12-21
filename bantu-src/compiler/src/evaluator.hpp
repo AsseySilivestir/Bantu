@@ -5204,7 +5204,17 @@ private:
             struct sockaddr_in addr;
             memset(&addr, 0, sizeof(addr));
             addr.sin_family = AF_INET;
-            addr.sin_addr.s_addr = INADDR_ANY;  // bind to 0.0.0.0
+            addr.sin_addr.s_addr = INADDR_ANY;  // bind to 0.0.0.0 ...
+            // ... unless BANTU_BIND_HOST names an address (e.g. 127.0.0.1 keeps a local-only app off the network)
+            if (const char* bh = std::getenv("BANTU_BIND_HOST")) {
+                if (*bh) {
+                    if (inet_pton(AF_INET, bh, &addr.sin_addr) != 1) {
+                        std::cerr << "  [SERVER] FATAL: BANTU_BIND_HOST='" << bh << "' is not an IPv4 address\n";
+                        CLOSE_SOCKET(fd);
+                        return -1;
+                    }
+                }
+            }
             addr.sin_port = htons(port);
             if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
                 std::cerr << "  [SERVER] FATAL: bind() failed on port " << port
