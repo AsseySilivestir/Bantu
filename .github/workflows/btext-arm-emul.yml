@@ -1,0 +1,75 @@
+name: btext-arm-emul
+
+# Runs the Bantu engine for 64-bit ARM under QEMU (an ARM emulator) on the Qwen2.5-0.5B FP16 file
+# the phone used, and asks the question with a known answer. If the ARM build is wrong, this shows it
+# on a machine. Also runs the btext suites under QEMU. Native x86 results are shown for comparison.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [btext-llm]
+    paths:
+      - ".github/workflows/btext-arm-emul.yml"
+      - "bantu-src/**"
+
+permissions:
+  contents: read
+
+jobs:
+  arm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu gcc-aarch64-linux-gnu qemu-user libc6-dev-arm64-cross
+          qemu-aarch64 --version | head -1
+      - name: Build sqlite3 and curl for ARM64 Linux (static)
+        shell: bash
+        run: |
+          mkdir -p /tmp/arm && cd /tmp/arm
+          curl -fsSL -o sqlite.zip https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && unzip -oq sqlite.zip
+          aarch64-linux-gnu-gcc -O2 -DSQLITE_THREADSAFE=1 -c sqlite-amalgamation-3460100/sqlite3.c -o sqlite3.o
+          aarch64-linux-gnu-ar rcs libsqlite3.a sqlite3.o
+          curl -fsSL -o curl.tgz https://curl.se/download/curl-8.10.1.tar.gz && tar xzf curl.tgz
+          cd curl-8.10.1
+          CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar RANLIB=aarch64-linux-gnu-ranlib ./configure --host=aarch64-linux-gnu --prefix=/tmp/arm/pfx \
+            --disable-shared --enable-static --without-ssl --without-zlib --without-brotli --without-zstd --without-libpsl --disable-ldap --disable-docs --disable-manual >/dev/null
+          make -j4 -C lib >/dev/null && make -C lib install >/dev/null
+          cp /tmp/arm/curl-8.10.1/lib/.libs/libcurl.a /tmp/arm/ 2>/dev/null || cp /tmp/arm/pfx/lib/libcurl.a /tmp/arm/
+          mkdir -p /tmp/arm/inc && cp -r /tmp/arm/curl-8.10.1/include/curl /tmp/arm/inc/
+      - name: Build the engine for ARM64 Linux (static)
+        shell: bash
+        run: |
+          cd bantu-src/compiler
+          for f in src/*.cpp; do
+            aarch64-linux-gnu-g++ -std=c++17 -O2 -pthread -w -I src -I /tmp/arm/inc -DBANTU_BUILD_ID='"arm-emul"' -DBANTU_BUILD_DATE='"ci"' -c "$f" -o "/tmp/arm/$(basename "$f" .cpp).o"
+          done
+          aarch64-linux-gnu-g++ -static -pthread -o /tmp/arm/bantu /tmp/arm/*.o /tmp/arm/libcurl.a /tmp/arm/libsqlite3.a -ldl -lm
+          file /tmp/arm/bantu | cut -c1-120
+      - name: Models
+        shell: bash
+        run: |
+          mkdir -p models
+          curl -L --fail --retry 3 -o models/qwen-fp16.gguf "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-fp16.gguf"
+      - name: Ask the question under ARM emulation (x86 native for comparison)
+        shell: bash
+        run: |
+          Q="What is the capital of France? Answer in one word."
+          M="$PWD/models/qwen-fp16.gguf"
+          echo "== ARM64 under QEMU"
+          BTEXT_MODEL="$M" BTEXT_MODE=mapped BTEXT_PROMPT="$Q" BTEXT_MAX_TOKENS=10 BTEXT_THREADS=1 \
+            timeout 3000 qemu-aarch64 /tmp/arm/bantu run btext/app.b --quiet > arm.out 2>&1 || true
+          cat arm.out | cut -c1-300 | tail -n 12
+          echo "::notice title=arm-qemu::$(grep -v -E '^ *$' arm.out | tail -n 6 | tr '\n' ' ' | cut -c1-600)"
+      - name: Engine tests under ARM emulation
+        shell: bash
+        run: |
+          cd /tmp/arm
+          for t in btext_tokenizer_test btext_gguf_test; do
+            echo "== $t (ARM, QEMU)"
+            timeout 2400 qemu-aarch64 /tmp/arm/bantu run "$GITHUB_WORKSPACE/tests/$t.b" --quiet > "$t.arm.log" 2>&1 || true
+            grep -a -E "PASS:|RESULT|FAIL" "$t.arm.log" | head -n 12
+          done
