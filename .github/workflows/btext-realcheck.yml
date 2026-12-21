@@ -1,8 +1,8 @@
 name: btext-realcheck
 
-# Real-model check: the phone reported random text from Qwen2.5-0.5B-Instruct FP16 (memory-mapped mode).
-# This runs the same file and mode on a Windows runner, next to a known-good Q4_0 file, with a question
-# whose answer is known. Output and the expected word are reported as annotations.
+# Real-model check of the phone's exact path: the SplannesAI server API with the page's default
+# settings (temperature 0.7, top-p 0.9), on the same Qwen2.5-0.5B-Instruct FP16 file, and greedy
+# (temperature 0) on FP16 and Q4_0 for comparison. The full replies are printed as annotations.
 
 on:
   workflow_dispatch:
@@ -34,24 +34,34 @@ jobs:
           mkdir -p models
           curl -L --fail --retry 3 -o models/qwen-fp16.gguf "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-fp16.gguf"
           curl -L --fail --retry 3 -o models/qwen-q4_0.gguf "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_0.gguf"
-          ls -l models
-      - name: Ask the same question in each mode
+      - name: The phone's path: server API, default settings
         shell: pwsh
         run: |
-          $q = "What is the capital of France? Answer in one word."
-          $cases = @(
-            @("models\qwen-q4_0.gguf", "mapped"),
-            @("models\qwen-fp16.gguf", "mapped"),
-            @("models\qwen-fp16.gguf", "resident"),
-            @("models\qwen-fp16.gguf", "stream"))
-          foreach ($c in $cases) {
-            $env:BTEXT_MODEL = (Resolve-Path $c[0]).Path
-            $env:BTEXT_MODE = $c[1]
-            $env:BTEXT_MAX_TOKENS = "24"
-            $env:BTEXT_TEMP = "0"
-            $env:BTEXT_PROMPT = $q
-            $out = (& .\bantu.exe run btext\app.b --quiet 2>&1 | Out-String)
-            $ok = $out -match "Paris"
-            $line = "[$($c[0]) / $($c[1])] Paris=$ok :: " + (($out -split "`n" | Where-Object { $_ -notmatch "Loading|Ready in|Model|Size|Weights|Memory|Files|Note" }) -join " | ")
-            Write-Output "::notice title=realcheck::$($line.Substring(0, [math]::Min(900, $line.Length)) -replace '%','%25')"
+          $env:SPLANNES_PORT = "17999"
+          $env:BANTU_BIND_HOST = "127.0.0.1"
+          Remove-Item -ErrorAction SilentlyContinue data\token.txt
+          $srv = Start-Process -FilePath .\bantu.exe -ArgumentList "run","gui\server.b","--quiet" -PassThru -WindowStyle Hidden -RedirectStandardOutput srv.log -RedirectStandardError srv.err
+          for ($i=0; $i -lt 240 -and -not (Test-Path data\token.txt); $i++) { Start-Sleep -Milliseconds 250 }
+          $t = (Get-Content data\token.txt -Raw).Trim()
+          $h = @{ "X-Splannes-Token" = $t }
+          $u = "http://127.0.0.1:17999"
+          function Ask($model, $mode, $temp, $topp, $label) {
+            Invoke-RestMethod "$u/api/unload" -Method Post -Headers $h -ContentType "application/json" -Body "{}" | Out-Null
+            $ld = Invoke-RestMethod "$u/api/load" -Method Post -Headers $h -ContentType "application/json" -Body (@{ path = $model; mode = $mode } | ConvertTo-Json) -TimeoutSec 900
+            if (-not $ld.ok) { Write-Output "::error title=$label::load failed: $($ld.error)"; return }
+            $msgs = @(@{ role = "user"; content = "What is the capital of France? Answer in one word." })
+            $st = Invoke-RestMethod "$u/api/chat/start" -Method Post -Headers $h -ContentType "application/json" -Body (@{ messages = $msgs; system = "You are SplannesAI, a helpful, friendly and concise assistant."; max_tokens = 40; temperature = $temp; top_p = $topp } | ConvertTo-Json -Depth 5) -TimeoutSec 900
+            $text = $st.delta; $sid = $st.sid; $done = $st.done
+            while (-not $done) {
+              $n = Invoke-RestMethod "$u/api/chat/next" -Method Post -Headers $h -ContentType "application/json" -Body (@{ sid = $sid; n = 1 } | ConvertTo-Json) -TimeoutSec 900
+              $text += $n.delta; $done = $n.done
+            }
+            $shown = ($text -replace "`r?`n", " / ")
+            Write-Output "::notice title=$label::mode=$mode temp=$temp top_p=$topp :: $shown"
+            if ($shown -match "Paris") { Write-Output "::notice title=$label-check::contains Paris" } else { Write-Output "::warning title=$label-check::no Paris" }
           }
+          Ask (Resolve-Path models\qwen-fp16.gguf).Path "mapped" 0.7 0.9 "fp16-phone-settings"
+          Ask (Resolve-Path models\qwen-fp16.gguf).Path "mapped" 0.0 1.0 "fp16-greedy"
+          Ask (Resolve-Path models\qwen-q4_0.gguf).Path "mapped" 0.0 1.0 "q4_0-greedy"
+          Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          Get-Content srv.err -ErrorAction SilentlyContinue | Select-Object -Last 15
