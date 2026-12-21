@@ -16,8 +16,11 @@ $env:BANTU_BIND_HOST = "127.0.0.1"          # local only: nothing else on the ne
 if (-not (Test-Path "data")) { New-Item -ItemType Directory -Path "data" | Out-Null }
 if (Test-Path "data\token.txt") { Remove-Item "data\token.txt" -Force }
 
+# The engine's output goes to data\server.log (send that file if something goes wrong).
+$log = Join-Path $root "data\server.log"
 $server = Start-Process -FilePath (Join-Path $root "bantu.exe") -ArgumentList "run","gui\server.b","--quiet" `
-          -WorkingDirectory $root -WindowStyle Hidden -PassThru
+          -WorkingDirectory $root -WindowStyle Hidden -PassThru `
+          -RedirectStandardOutput $log -RedirectStandardError (Join-Path $root "data\server.err.log")
 $deadline = (Get-Date).AddSeconds(60)
 while (-not (Test-Path "data\token.txt")) {
   if ($server.HasExited -or (Get-Date) -gt $deadline) {
@@ -44,18 +47,25 @@ if ($exe) {
   Start-Process $url | Out-Null
 }
 
-# When the window has gone (the page reports it, or it stops pinging) and nothing is generating, stop the engine.
+# Stop the engine only when the WINDOW has gone. The engine answers one request at a time, so a
+# status check can time out while a model is loading: that is NOT a reason to stop, so timeouts are
+# counted and only a long run of failures (or the engine exiting by itself) ends the watch.
 $quietSince = $null
+$failures = 0
 while (-not $server.HasExited) {
   Start-Sleep -Seconds 3
   try {
-    $idle = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/idle" -Headers @{ "X-Splannes-Token" = $token } -TimeoutSec 5
-    $gone = ($idle.idle_ms -gt 15000) -or $idle.closing
+    $idle = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/idle" -Headers @{ "X-Splannes-Token" = $token } -TimeoutSec 20
+    $failures = 0
+    $gone = ($idle.idle_ms -gt 20000) -or $idle.closing
     if ($gone -and -not $idle.busy) {
       if ($null -eq $quietSince) { $quietSince = Get-Date }
-      if (((Get-Date) - $quietSince).TotalSeconds -gt 6) { break }
+      if (((Get-Date) - $quietSince).TotalSeconds -gt 8) { break }
     } else { $quietSince = $null }
-  } catch { break }
+  } catch {
+    $failures++
+    if ($failures -ge 40) { break }        # about two minutes without an answer: give up
+  }
 }
 try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/bye" -Method Post -Headers @{ "X-Splannes-Token" = $token } -TimeoutSec 5 | Out-Null } catch {}
 Start-Sleep -Milliseconds 500

@@ -133,6 +133,7 @@ def authed($req) {
 // every API route goes through here: token check, error capture, one JSON answer
 def route($method, $path, $fn) {
     $h = def($req, $res) {
+        $ST["last_ping"] = clock();              // any request is activity, including long loads
         if (!authed($req)) { $res.status(401).json({"error": "unauthorized"}); return null; }
         try { $fn($req, $res); }
         catch ($e) { $res.status(500).json({"ok": false, "error": str($e)}); }

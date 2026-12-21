@@ -440,7 +440,9 @@ async function checkPath() {
   if (!path) { box.innerHTML = ""; return; }
   const seq = ++inspectSeq;
   box.innerHTML = '<div class="chip-box">Checking the file…</div>';
-  const r = await api("/api/inspect", { path });
+  let r;
+  try { r = await api("/api/inspect", { path }); }
+  catch (e) { r = { ok: false, error: "The SplannesAI engine did not answer. Start SplannesAI again." }; }
   if (seq !== inspectSeq) return;
   if (!r.ok) { box.innerHTML = `<div class="chip-box bad"><div class="chip-title">${icon("i-stop")}Can't use this file</div>${esc(r.error || "Unknown problem")}</div>`; return; }
   if (r.problem) { box.innerHTML = `<div class="chip-box bad"><div class="chip-title">${icon("i-stop")}Not supported yet</div>${esc(r.problem).replace(/\n/g, "<br>")}</div>`; return; }
@@ -471,11 +473,13 @@ async function loadModel() {
   $("loadSub").textContent = "Preparing " + fmtBytes(inspected.size_bytes) + " of weights…";
   $("loading").classList.add("on");
   const t0 = Date.now(), tick = setInterval(() => { $("loadSub").textContent = "Preparing " + fmtBytes(inspected.size_bytes) + " of weights… " + Math.round((Date.now() - t0) / 1000) + " s"; }, 500);
-  const r = await api("/api/load", { path });
+  let r;
+  try { r = await api("/api/load", { path }); }
+  catch (e) { r = { ok: false, error: "The SplannesAI engine did not answer. Close this window and start SplannesAI again (details in data\\server.log)." }; }
   clearInterval(tick); $("loading").classList.remove("on");
   if (!r.ok) { $("inspectBox").innerHTML = `<div class="chip-box bad"><div class="chip-title">${icon("i-stop")}Could not load the model</div>${esc(r.error || "Unknown error").replace(/\n/g, "<br>")}</div>`; return; }
   modelInfo = r.info;
-  appState = await api("/api/state");
+  try { appState = await api("/api/state"); } catch (e) { appState = appState || {}; }
   enterChat();
 }
 
