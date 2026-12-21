@@ -39,12 +39,13 @@ if [ ! -f "$OUT/prefix/lib/libcurl.a" ]; then
     --disable-unix-sockets --disable-threaded-resolver >/dev/null
   make -j"$(nproc)" -C lib >/dev/null
   make -C lib install >/dev/null
+  mkdir -p "$OUT/prefix/include/curl" && cp include/curl/*.h "$OUT/prefix/include/curl/"
   cd ..
 fi
 
 # ── the engine ──
 cd "$ROOT/bantu-src/compiler"
-FLAGS="-std=c++17 -O2 -fPIE -fvisibility=default -DBANTU_BUILD_ID=\"android\" -DBANTU_BUILD_DATE=\"$(date +%Y-%m-%d)\" -w -I src -I $OUT/prefix/include"
+FLAGS="-std=c++17 -O2 -fPIE -fvisibility=default -DBANTU_BUILD_ID=\"android\" -DBANTU_BUILD_DATE=\"$(date +%Y-%m-%d)\" -w -I src -I $OUT/prefix/include -I $OUT/src/curl-${CURL_VER}/include"
 OBJS=""
 for f in src/*.cpp; do
   o="$OUT/src/$(basename "$f" .cpp).o"
