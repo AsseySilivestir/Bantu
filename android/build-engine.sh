@@ -53,9 +53,12 @@ for f in src/*.cpp; do
   OBJS="$OBJS $o"
 done
 # The C++ runtime is linked STATICALLY: the phone has no libc++_shared.so for this program.
-LIBCXX="$NDK/sources/cxx-stl/llvm-libc++/libs/arm64-v8a"
+LIBCXX_STATIC="$(find "$NDK" -name libc++_static.a -path "*aarch64*" | head -n 1)"
+LIBCXXABI="$(find "$NDK" -name libc++abi.a -path "*aarch64*" | head -n 1)"
+echo "static C++: $LIBCXX_STATIC"
+test -n "$LIBCXX_STATIC" && test -n "$LIBCXXABI"
 "$CXX" -pie -o "$OUT/bantu" $OBJS "$OUT/prefix/lib/libcurl.a" "$OUT/prefix/lib/libsqlite3.a" \
-  "$LIBCXX/libc++_static.a" "$LIBCXX/libc++abi.a" -lm -ldl
+  "$LIBCXX_STATIC" "$LIBCXXABI" -lm -ldl
 "$STRIP" "$OUT/bantu"
 
 # ── into the app ──
