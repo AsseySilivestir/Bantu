@@ -93,7 +93,12 @@ jobs:
           APP_VERSION_NAME: "1.0.${{ github.run_number }}"
         run: |
           cd android
-          gradle --no-daemon assembleDebug
+          set -o pipefail
+          gradle --no-daemon assembleDebug 2>&1 | tee gradle.log || {
+            grep -n -i -E "error|failed|exception|what went wrong" gradle.log | head -n 25 | while IFS= read -r l; do echo "::error title=gradle::$(echo "$l" | cut -c1-400 | sed 's/%/%25/g')"; done
+            tail -n 30 gradle.log | while IFS= read -r l; do echo "::warning title=gradle tail::$(echo "$l" | cut -c1-400 | sed 's/%/%25/g')"; done
+            exit 1
+          }
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SplannesAI-debug.apk"
           ls -l "$GITHUB_WORKSPACE/SplannesAI-debug.apk"
 
