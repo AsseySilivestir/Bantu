@@ -179,9 +179,18 @@ class MainActivity : Activity() {
         io.execute {
             try {
                 val name = displayName(uri)
+                val expected = sizeOf(uri)
                 val models = File(dir, "models").apply { mkdirs() }
                 val out = File(models, name)
                 contentResolver.openInputStream(uri)!!.use { input -> FileOutputStream(out).use { input.copyTo(it, 1 shl 20) } }
+                // verify the copy: the same size as the original, and a GGUF file
+                val header = ByteArray(4)
+                out.inputStream().use { it.read(header) }
+                val isGguf = String(header, Charsets.US_ASCII) == "GGUF"
+                if (expected > 0 && out.length() != expected) {
+                    throw IllegalStateException("the copy is ${out.length()} bytes but the original is $expected bytes")
+                }
+                if (!isGguf) throw IllegalStateException("this is not a GGUF model file")
                 val js = "if (window.onAndroidModel) window.onAndroidModel(${jsString(out.path)});"
                 ui.post { webView.evaluateJavascript(js, null) }
             } catch (e: Exception) {
@@ -189,6 +198,13 @@ class MainActivity : Activity() {
                 ui.post { webView.evaluateJavascript("alert(${jsString("Could not copy that file: " + e.message)});", null) }
             }
         }
+    }
+
+    private fun sizeOf(uri: Uri): Long {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) return c.getLong(0)
+        }
+        return -1
     }
 
     private fun displayName(uri: Uri): String {
