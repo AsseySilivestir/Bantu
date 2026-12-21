@@ -45,23 +45,39 @@ jobs:
           $t = (Get-Content data\token.txt -Raw).Trim()
           $h = @{ "X-Splannes-Token" = $t }
           $u = "http://127.0.0.1:17999"
-          function Ask($model, $mode, $temp, $topp, $label) {
-            Invoke-RestMethod "$u/api/unload" -Method Post -Headers $h -ContentType "application/json" -Body "{}" | Out-Null
-            $ld = Invoke-RestMethod "$u/api/load" -Method Post -Headers $h -ContentType "application/json" -Body (@{ path = $model; mode = $mode } | ConvertTo-Json) -TimeoutSec 900
-            if (-not $ld.ok) { Write-Output "::error title=$label::load failed: $($ld.error)"; return }
-            $msgs = @(@{ role = "user"; content = "What is the capital of France? Answer in one word." })
-            $st = Invoke-RestMethod "$u/api/chat/start" -Method Post -Headers $h -ContentType "application/json" -Body (@{ messages = $msgs; system = "You are SplannesAI, a helpful, friendly and concise assistant."; max_tokens = 40; temperature = $temp; top_p = $topp } | ConvertTo-Json -Depth 5) -TimeoutSec 900
+          $sys = "You are SplannesAI, a helpful, friendly and concise assistant."
+          function Reply($msgs, $temp, $topp) {
+            $st = Invoke-RestMethod "$u/api/chat/start" -Method Post -Headers $h -ContentType "application/json" -Body (@{ messages = $msgs; system = $sys; max_tokens = 30; temperature = $temp; top_p = $topp } | ConvertTo-Json -Depth 6) -TimeoutSec 900
             $text = $st.delta; $sid = $st.sid; $done = $st.done
             while (-not $done) {
               $n = Invoke-RestMethod "$u/api/chat/next" -Method Post -Headers $h -ContentType "application/json" -Body (@{ sid = $sid; n = 1 } | ConvertTo-Json) -TimeoutSec 900
               $text += $n.delta; $done = $n.done
             }
-            $shown = ($text -replace "`r?`n", " / ")
-            Write-Output "::notice title=$label::mode=$mode temp=$temp top_p=$topp :: $shown"
-            if ($shown -match "Paris") { Write-Output "::notice title=$label-check::contains Paris" } else { Write-Output "::warning title=$label-check::no Paris" }
+            return @{ text = $text; stats = $st.stats }
           }
-          Ask (Resolve-Path models\qwen-fp16.gguf).Path "mapped" 0.7 0.9 "fp16-phone-settings"
-          Ask (Resolve-Path models\qwen-fp16.gguf).Path "mapped" 0.0 1.0 "fp16-greedy"
-          Ask (Resolve-Path models\qwen-q4_0.gguf).Path "mapped" 0.0 1.0 "q4_0-greedy"
+          function Load($model, $mode) {
+            Invoke-RestMethod "$u/api/unload" -Method Post -Headers $h -ContentType "application/json" -Body "{}" | Out-Null
+            $ld = Invoke-RestMethod "$u/api/load" -Method Post -Headers $h -ContentType "application/json" -Body (@{ path = $model; mode = $mode } | ConvertTo-Json) -TimeoutSec 900
+            if (-not $ld.ok) { throw "load failed: $($ld.error)" }
+          }
+          function Show($label, $text) { Write-Output "::notice title=$label::$(($text -replace "`r?`n"," / ") -replace '%','%25')" }
+          $fp16 = (Resolve-Path models\qwen-fp16.gguf).Path
+          Load $fp16 "mapped"
+          $u1 = @{ role = "user"; content = "What is the capital of France? Answer in one word." }
+          $u2 = @{ role = "user"; content = "And what is the capital of Italy? Answer in one word." }
+          # 1) the phone's default settings, first message
+          $r1 = Reply @($u1) 0.7 0.9
+          Show "fp16-phone-turn1" ($r1.text + "  [" + ($r1.stats | ConvertTo-Json -Compress) + "]")
+          # 2) second message in the same chat (KV context reused), greedy
+          $a1 = @{ role = "assistant"; content = (Reply @($u1) 0.0 1.0).text }
+          $hist = @($u1, $a1, $u2)
+          $reuse = Reply $hist 0.0 1.0
+          Show "fp16-turn2-reused" ($reuse.text + "  [reused " + $reuse.stats.reused_tokens + " of " + $reuse.stats.prompt_tokens + "]")
+          # 3) the same conversation computed from scratch (cache cleared)
+          Invoke-RestMethod "$u/api/reset" -Method Post -Headers $h -ContentType "application/json" -Body "{}" | Out-Null
+          $fresh = Reply $hist 0.0 1.0
+          Show "fp16-turn2-fresh" ($fresh.text + "  [reused " + $fresh.stats.reused_tokens + "]")
+          if ($reuse.text -eq $fresh.text) { Write-Output "::notice title=reuse-check::reused cache gives the SAME reply as a fresh computation" } else { Write-Output "::error title=reuse-check::reused cache gives a DIFFERENT reply" }
+          if ($fresh.text -match "Rome") { Write-Output "::notice title=turn2-answer::Rome" } else { Write-Output "::warning title=turn2-answer::no Rome" }
           Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
           Get-Content srv.err -ErrorAction SilentlyContinue | Select-Object -Last 15
