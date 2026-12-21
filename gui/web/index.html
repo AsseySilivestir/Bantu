@@ -195,6 +195,29 @@ body[data-screen="chat"] #app{display:grid}
 #toBottom{position:absolute;right:26px;bottom:118px;width:38px;height:38px;border-radius:50%;background:var(--surface2);border:1px solid var(--border);display:none;place-items:center;box-shadow:var(--shadow)}
 #toBottom.on{display:grid}
 
+/* live view */
+#app.live-on{grid-template-columns:276px 1fr 330px}
+#live{display:none;border-left:1px solid var(--border);background:rgba(10,12,26,.45);overflow:auto;padding:16px 16px 24px;min-height:0}
+#app.live-on #live{display:block}
+#live h3{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:18px 0 8px;font-weight:500}
+#live h3:first-child{margin-top:4px}
+.ltok{display:inline-flex;align-items:baseline;gap:5px;margin:0 4px 6px 0;padding:3px 7px;border-radius:7px;background:var(--surface2);border:1px solid var(--border);font-size:12px}
+.ltok i{font-style:normal;color:var(--faint);font-size:10px}
+.lcand{display:grid;grid-template-columns:minmax(0,1fr) 46px;gap:4px 8px;align-items:center;margin-bottom:6px;font-size:12px}
+.lcand .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono)}
+.lcand .b{height:8px;border-radius:4px;background:var(--surface2);position:relative;grid-column:1/3;margin-bottom:4px}
+.lcand .b span{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--grad)}
+.lcand.top .t{color:var(--text)}
+.lcand .p{text-align:right;color:var(--muted)}
+#layerBars{display:flex;align-items:flex-end;gap:2px;height:120px;margin:6px 0 4px}
+#layerBars div{flex:1;border-radius:2px 2px 0 0;background:var(--accent);min-height:2px;transition:height .25s}
+.lnote{font-size:12px;color:var(--muted);line-height:1.5}
+.lpulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--good);margin-right:6px;animation:pulse 1.1s infinite}
+@keyframes pulse{50%{opacity:.25}}
+@media(max-width:1100px) and (min-width:861px){#app.live-on{grid-template-columns:276px 1fr}}
+@media(max-width:1100px){#app.live-on #live{display:block;position:fixed;left:0;right:0;top:0;height:50vh;border-left:0;border-bottom:1px solid var(--border);z-index:35;background:var(--bg2);box-shadow:var(--shadow)}}
+@media(max-width:860px){#app.live-on{grid-template-columns:1fr}}
+
 /* settings drawer + menu + toast */
 #drawer{position:fixed;top:0;right:0;bottom:0;width:340px;max-width:92vw;background:var(--surface);border-left:1px solid var(--border);box-shadow:var(--shadow);transform:translateX(105%);transition:.22s;z-index:40;padding:22px;overflow:auto}
 #drawer.on{transform:none}
@@ -282,6 +305,7 @@ body[data-screen="chat"] #app{display:grid}
       <button class="icon-btn" id="side-toggle" aria-label="Chats"><svg><use href="#i-menu"/></svg></button>
       <div class="pill" id="modelPill"><span class="dot"></span><b id="pillName">model</b><span id="pillMeta"></span></div>
       <div class="grow"></div>
+      <button class="icon-btn" id="liveBtn" aria-label="Live view" title="Live view: what the model is doing"><svg><use href="#i-eye"/></svg></button>
       <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings"><svg><use href="#i-gear"/></svg></button>
       <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Light / dark"><svg><use href="#i-moon"/></svg></button>
       <button class="icon-btn" id="menuBtn" aria-label="More"><svg><use href="#i-dots"/></svg></button>
@@ -301,6 +325,17 @@ body[data-screen="chat"] #app{display:grid}
       <div class="foot">Enter to send · Shift+Enter for a new line · Esc to stop</div>
     </div>
   </main>
+  <aside id="live" aria-label="Live view">
+    <h3><span class="lpulse" id="liveDot"></span>Live view</h3>
+    <p class="lnote" id="liveNote">Ask something and watch the model work, token by token. Every number here is measured while it runs.</p>
+    <h3>Your message as tokens</h3>
+    <div id="liveTokens" class="lnote">Nothing yet.</div>
+    <h3>Next word: top candidates</h3>
+    <div id="liveCands" class="lnote">Waiting for a reply.</div>
+    <h3>Layers, last step</h3>
+    <div id="layerBars" aria-hidden="true"></div>
+    <div class="lnote" id="layerNote"></div>
+  </aside>
 </div>
 
 <aside id="drawer" aria-label="Settings">
@@ -579,6 +614,7 @@ async function send(textArg) {
   cur.messages.push({ role: "user", content: text });
   if (cur.title === "New chat") { cur.title = text.length > 38 ? text.slice(0, 38) + "…" : text; renderConvList(); }
   const reply = { role: "assistant", content: "" };
+  if (liveOn) { $("liveTokens").textContent = "Reading your message…"; $("liveCands").textContent = "Waiting for the first word."; $("layerBars").innerHTML = ""; $("layerNote").textContent = ""; }
   cur.messages.push(reply);
   generating = true; stopFlag = false; renderThread();
   const bubble = () => document.querySelector(`.msg[data-i="${cur.messages.length - 1}"] .bubble`);
@@ -589,11 +625,11 @@ async function send(textArg) {
     const history = cur.messages.slice(0, -1).map((m) => ({ role: m.role, content: m.content }));
     let r = await api("/api/chat/start", { messages: history, system: settings.system, max_tokens: settings.max_tokens, temperature: settings.temperature, top_p: settings.top_p });
     if (!r.ok) throw new Error(r.error || "The model did not answer.");
-    sid = r.sid; reply.content += r.delta; reply.stats = r.stats; schedule();
+    sid = r.sid; reply.content += r.delta; reply.stats = r.stats; handleEvents(r.events); schedule();
     while (!r.done && !stopFlag) {
       r = await api("/api/chat/next", { sid, n: 1 });
       if (!r.ok) throw new Error(r.error || "The model stopped unexpectedly.");
-      reply.content += r.delta; if (r.stats) reply.stats = r.stats; schedule();
+      reply.content += r.delta; if (r.stats) reply.stats = r.stats; handleEvents(r.events); schedule();
     }
     if (stopFlag && sid !== null && !r.done) await api("/api/chat/stop", { sid });
   } catch (err) {
@@ -601,8 +637,45 @@ async function send(textArg) {
     reply.content = (reply.content ? reply.content + "\n\n" : "") + "⚠️ " + (err.message || err);
   }
   generating = false; stopFlag = false; cancelAnimationFrame(raf);
+  $("liveNote").textContent = "Done. Ask another question to see the next run.";
   if (!reply.content) reply.content = "(no reply)";
   saveConvs(); renderThread(); $("input").focus();
+}
+
+// ───────────── live view ─────────────
+let liveOn = localStorage.getItem("splannes.live") === "1";
+function setLive(on) { liveOn = on; localStorage.setItem("splannes.live", on ? "1" : "0"); $("app").classList.toggle("live-on", on); $("liveBtn").setAttribute("aria-pressed", String(on)); }
+$("liveBtn").onclick = () => setLive(!liveOn);
+setLive(liveOn);
+function fmtMs(ms) { return ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms"; }
+function renderLayers(layers) {
+  const bars = $("layerBars");
+  if (!layers || !layers.length) { bars.innerHTML = ""; $("layerNote").textContent = ""; return; }
+  const maxMag = Math.max(...layers.map((l) => l.mag)) || 1, maxMs = Math.max(...layers.map((l) => l.ms)) || 1;
+  bars.innerHTML = layers.map((l) => `<div title="layer ${l.layer}: ${fmtMs(l.ms)}, largest value ${l.mag.toFixed(1)}" style="height:${Math.max(4, Math.round(l.mag / maxMag * 120))}px;opacity:${(0.35 + 0.65 * l.ms / maxMs).toFixed(2)}"></div>`).join("");
+  const total = layers.reduce((a, l) => a + l.ms, 0);
+  $("layerNote").textContent = `${layers.length} layers took ${fmtMs(total)} in total. Bar height = size of the layer's output; brightness = time spent.`;
+}
+function renderCands(cands, chosenId) {
+  if (!cands || !cands.length) { $("liveCands").textContent = "Waiting for a reply."; return; }
+  $("liveCands").innerHTML = cands.map((c, i) => {
+    const label = c.text.replace(/\n/g, "↵").trim() === "" ? JSON.stringify(c.text) : c.text;
+    return `<div class="lcand ${i === 0 ? "top" : ""}"><span class="t">${esc(label)}</span><span class="p">${(c.p * 100).toFixed(1)}%</span><div class="b"><span style="width:${Math.max(1, c.p * 100).toFixed(1)}%"></span></div></div>`;
+  }).join("") + (chosenId != null ? `<div class="lnote">Picked: the top candidate, or a sample from these at the set temperature.</div>` : "");
+}
+function handleEvents(events) {
+  if (!liveOn || !events) return;
+  for (const ev of events) {
+    if (ev.kind === "prompt") {
+      $("liveTokens").innerHTML = ev.tokens.map((t) => `<span class="ltok">${esc(t.text.replace(/\n/g, "↵") || " ")}<i>${t.id}</i></span>`).join("") + `<div class="lnote" style="margin-top:6px">${ev.tokens.length} tokens${ev.reused ? `, ${ev.reused} already in memory` : ""}. Each token is one row of the vocabulary.</div>`;
+      renderLayers(ev.layers);
+      $("liveNote").textContent = "Reading your message…";
+    } else if (ev.kind === "token") {
+      renderCands(ev.cands, ev.id);
+      renderLayers(ev.layers);
+      $("liveNote").textContent = "Writing the reply, one word at a time.";
+    }
+  }
 }
 
 // ───────────── sidebar, menu, drawer, model switch ─────────────

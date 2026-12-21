@@ -307,6 +307,8 @@ class _QwenLM extends Module {
         this.cfg = $cfg;
         this.qhead = null;      // packed tied head, set by quantize_model
         this.rhead = null;      // memory-mapped tied head (a qt_raw_load handle), set by load_gguf_mapped
+        this.tracing = false;   // true: forward() records each layer's time and size into this.trace
+        this.trace = [];
         this.shead = null;      // streamed tied head {path, offset, type, K, N, block, direct}, set by load_gguf_stream
         this._skip = {};        // HF names already supplied in quantized form
         this.skeleton = false;  // true: weights are placeholders, shapes are not checked on load
@@ -344,9 +346,15 @@ class _QwenLM extends Module {
         while ($i < this.cfg["n_layers"]) {
             $lc = null;
             if ($cache != null) { $lc = $cache[$i]; }
+            $t0 = clock();
             $r = this.get("layers." + str($i)).forward($x, $lc, $position);
             $x = $r["out"];
             if ($cache != null) { push($newc, $r["cache"]); }
+            if (this.tracing) {
+                // what the live view shows: real time spent in this layer, and the largest value in its output
+                push(this.trace, {"layer": $i + 1, "ms": clock() - $t0,
+                     "mag": nd_get(nd_reshape(nd_max(nd_abs($x.data), null, null), [1]), [0])});
+            }
             $i = $i + 1;
         }
         $x = this.get("norm").forward($x);

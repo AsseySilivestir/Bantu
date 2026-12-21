@@ -299,6 +299,34 @@ def sess_decode($sess, $final) {
     return _utf8_clean($delta);
 }
 
+// the live view: the top candidates for the next word, with their probabilities
+// one token may hold part of a multi-byte character; make it valid UTF-8 before it is written as JSON
+def _tok_text($id) { return _utf8_clean($ST["tok"].decode_lenient([$id])); }
+def _topk($lg, $k) {
+    $mx = nd_get(nd_reshape(nd_max($lg, null, null), [1]), [0]);
+    $e = nd_exp(nd_subtract(nd_astype($lg, "f64"), $mx, null), null);
+    $z = nd_get(nd_reshape(nd_sum($e, null, null), [1]), [0]);
+    $order = nd_argsort(nd_multiply($e, -1.0, null), null);
+    $out = [];
+    $i = 0;
+    while ($i < $k && $i < nd_size($order)) {
+        $id = nd_get($order, [$i]);
+        push($out, {"id": $id, "text": _tok_text($id), "p": nd_get($e, [$id]) / $z});
+        $i = $i + 1;
+    }
+    return $out;
+}
+// run the model with layer tracing on; returns the output and the layer records of this run
+def traced_forward($ids, $cache, $pos) {
+    $m = $ST["model"];
+    $m.tracing = true;
+    $m.trace = [];
+    $o = $m.forward($ids, $cache, $pos, true);
+    $lay = $m.trace;
+    $m.trace = [];
+    return {"o": $o, "lay": $lay};
+}
+
 // advance one token: sample from the pending logits, emit it, feed it
 def sess_step($sess) {
     $out = {"delta": "", "done": false, "reason": ""};
@@ -315,6 +343,7 @@ def sess_step($sess) {
         return $out;
     }
     push($sess["gen"], $next);
+    push($sess["events"], {"kind": "token", "id": $next, "text": _tok_text($next), "cands": _topk($lg, 5), "layers": $sess["lay"]});
     if ($sess["t_first"] == 0) { $sess["t_first"] = clock(); }
     if (len($sess["gen"]) >= $sess["max"]) {
         $sess["done"] = true; $sess["reason"] = "length";
@@ -323,7 +352,9 @@ def sess_step($sess) {
         return $out;
     }
     // feed the token so the next step has fresh logits; the cache now holds it
-    $o = $ST["model"].forward([$next], $ST["cache"], $sess["pos"], true);
+    $tr = traced_forward([$next], $ST["cache"], $sess["pos"]);
+    $o = $tr["o"];
+    $sess["lay"] = $tr["lay"];
     $ST["cache"] = $o["cache"];
     push($ST["cached"], $next);
     $sess["pos"] = $sess["pos"] + 1;
@@ -384,12 +415,18 @@ route("POST", "/api/chat/start", def($req, $res) {
     $opts = {"temperature": _num($b["temperature"], 0.0), "top_p": _num($b["top_p"], 1.0), "top_k": 0};
     if ($opts["temperature"] > 0) { nd_seed(clock()); }
     $ST["sid"] = $ST["sid"] + 1;
-    $sess = {"id": $ST["sid"], "gen": [], "printed": 0, "max": _num($b["max_tokens"], 512), "opts": $opts, "done": false,
+    $sess = {"id": $ST["sid"], "gen": [], "events": [], "lay": [], "printed": 0, "max": _num($b["max_tokens"], 512), "opts": $opts, "done": false,
              "reason": "", "pos": len($ids), "logits": null, "t0": clock(), "t_first": 0,
              "prompt_tokens": len($ids), "reused": $lcp};
     $ST["sess"] = $sess;
     try {
-        $o = $ST["model"].forward($new, $ST["cache"], $lcp, true);
+        $tr = traced_forward($new, $ST["cache"], $lcp);
+        $o = $tr["o"];
+        $sess["lay"] = $tr["lay"];
+        $ptoks = [];
+        $pi = 0;
+        while ($pi < len($ids)) { push($ptoks, {"id": $ids[$pi], "text": _tok_text($ids[$pi])}); $pi = $pi + 1; }
+        push($sess["events"], {"kind": "prompt", "tokens": $ptoks, "reused": $lcp, "layers": $tr["lay"]});
         $ST["cache"] = $o["cache"];
         $k = 0;
         while ($k < len($new)) { push($ST["cached"], $new[$k]); $k = $k + 1; }
@@ -400,7 +437,8 @@ route("POST", "/api/chat/start", def($req, $res) {
         return null;
     }
     $step = sess_step($sess);
-    $ans = {"ok": true, "sid": $sess["id"], "delta": $step["delta"], "done": $step["done"], "reason": $step["reason"], "stats": sess_stats($sess)};
+    $ans = {"ok": true, "sid": $sess["id"], "delta": $step["delta"], "done": $step["done"], "reason": $step["reason"], "stats": sess_stats($sess), "events": $sess["events"]};
+    $sess["events"] = [];
     if ($step["done"]) { $ST["sess"] = null; }
     $res.json($ans);
 });
@@ -428,7 +466,8 @@ route("POST", "/api/chat/next", def($req, $res) {
         $res.status(500).json({"ok": false, "error": "The model failed while generating: " + str($e)});
         return null;
     }
-    $ans = {"ok": true, "delta": $delta, "done": $done, "reason": $reason, "stats": sess_stats($sess)};
+    $ans = {"ok": true, "delta": $delta, "done": $done, "reason": $reason, "stats": sess_stats($sess), "events": $sess["events"]};
+    $sess["events"] = [];
     if ($done) { $ST["sess"] = null; }
     $res.json($ans);
 });
