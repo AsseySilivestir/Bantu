@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Needed for ANY socket, including the engine's local server on 127.0.0.1. Without it Android
+         answers socket() with EPERM. Nothing leaves the phone: the engine listens on loopback only. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="SplannesAI"
         android:icon="@android:drawable/sym_def_app_icon"
