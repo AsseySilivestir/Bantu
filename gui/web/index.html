@@ -195,6 +195,13 @@ body[data-screen="chat"] #app{display:grid}
 #toBottom{position:absolute;right:26px;bottom:118px;width:38px;height:38px;border-radius:50%;background:var(--surface2);border:1px solid var(--border);display:none;place-items:center;box-shadow:var(--shadow)}
 #toBottom.on{display:grid}
 
+/* live switch */
+.live-switch{display:inline-flex;align-items:center;gap:8px;padding:6px 12px 6px 8px;border-radius:999px;background:var(--surface2);border:1px solid var(--border);color:var(--muted);font-size:13px;font-weight:600}
+.live-switch .sw{width:30px;height:18px;border-radius:999px;background:rgba(140,150,200,.35);position:relative;transition:.2s}
+.live-switch .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.2s}
+.live-switch[aria-pressed="true"]{color:var(--text);border-color:rgba(139,92,246,.6)}
+.live-switch[aria-pressed="true"] .sw{background:var(--accent)}
+.live-switch[aria-pressed="true"] .sw::after{left:14px}
 /* live view */
 #app.live-on{grid-template-columns:276px 1fr 330px}
 #live{display:none;border-left:1px solid var(--border);background:rgba(10,12,26,.45);overflow:auto;padding:16px 16px 24px;min-height:0}
@@ -305,7 +312,7 @@ body[data-screen="chat"] #app{display:grid}
       <button class="icon-btn" id="side-toggle" aria-label="Chats"><svg><use href="#i-menu"/></svg></button>
       <div class="pill" id="modelPill"><span class="dot"></span><b id="pillName">model</b><span id="pillMeta"></span></div>
       <div class="grow"></div>
-      <button class="icon-btn" id="liveBtn" aria-label="Live view" title="Live view: what the model is doing"><svg><use href="#i-eye"/></svg></button>
+      <button class="live-switch" id="liveBtn" aria-pressed="false" title="Show what the model is doing while it answers"><span class="sw"></span>Live</button>
       <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings"><svg><use href="#i-gear"/></svg></button>
       <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Light / dark"><svg><use href="#i-moon"/></svg></button>
       <button class="icon-btn" id="menuBtn" aria-label="More"><svg><use href="#i-dots"/></svg></button>
@@ -644,7 +651,7 @@ async function send(textArg) {
 
 // ───────────── live view ─────────────
 let liveOn = localStorage.getItem("splannes.live") === "1";
-function setLive(on) { liveOn = on; localStorage.setItem("splannes.live", on ? "1" : "0"); $("app").classList.toggle("live-on", on); $("liveBtn").setAttribute("aria-pressed", String(on)); }
+function setLive(on) { liveOn = on; localStorage.setItem("splannes.live", on ? "1" : "0"); $("app").classList.toggle("live-on", on); $("liveBtn").setAttribute("aria-pressed", String(on)); $("liveBtn").title = on ? "Live view is on: click to hide" : "Show what the model is doing while it answers"; }
 $("liveBtn").onclick = () => setLive(!liveOn);
 setLive(liveOn);
 function fmtMs(ms) { return ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms"; }
