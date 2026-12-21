@@ -86,5 +86,11 @@ jobs:
           # 5) the same with greedy decoding, for comparison
           $s2 = Reply $long 0.0 1.0
           Show "fp16-greedy-long" $s2.text
+          # 6) the other two modes the app can choose on a phone, same question, greedy
+          $q = @(@{ role = "user"; content = "What is the capital of France? Answer in one word." })
+          foreach ($mode in @("resident", "stream")) {
+            try { Load $fp16 $mode; $r = Reply $q 0.0 1.0; Show "fp16-$mode-greedy" $r.text }
+            catch { Write-Output "::error title=fp16-$mode::$($_.Exception.Message)" }
+          }
           Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
           Get-Content srv.err -ErrorAction SilentlyContinue | Select-Object -Last 15
