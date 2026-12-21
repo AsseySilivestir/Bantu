@@ -33,6 +33,9 @@ BrandingText "${APPNAME} ${VERSION}"
 Section "Install"
   SetOutPath "$INSTDIR"
   File "bantu.exe"
+  File "SplannesAI.exe"
+  File "SplannesAI.ps1"
+  File /r "gui"
   File "Qwen-Chat.bat"
   File "Qwen-Chat-LowMemory.bat"
   File "download-model.bat"
@@ -69,6 +72,8 @@ Section "Install"
   CreateShortcut "$SMPROGRAMS\Qwen Chat\Qwen Chat.lnk" "$INSTDIR\Qwen-Chat.bat" "" "$INSTDIR\bantu.exe" 0
   CreateShortcut "$SMPROGRAMS\Qwen Chat\Qwen Chat (low memory).lnk" "$INSTDIR\Qwen-Chat-LowMemory.bat" "" "$INSTDIR\bantu.exe" 0
   CreateShortcut "$SMPROGRAMS\Qwen Chat\Uninstall Qwen Chat.lnk" "$INSTDIR\Uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\SplannesAI.lnk" "$INSTDIR\SplannesAI.exe" "" "$INSTDIR\SplannesAI.exe" 0
+  CreateShortcut "$DESKTOP\SplannesAI.lnk" "$INSTDIR\SplannesAI.exe" "" "$INSTDIR\SplannesAI.exe" 0
   CreateShortcut "$DESKTOP\Qwen Chat.lnk" "$INSTDIR\Qwen-Chat.bat" "" "$INSTDIR\bantu.exe" 0
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -82,6 +87,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  Delete "$DESKTOP\SplannesAI.lnk"
   Delete "$DESKTOP\Qwen Chat.lnk"
   RMDir /r "$SMPROGRAMS\Qwen Chat"
   DeleteRegKey HKCU "${UNINST_KEY}"

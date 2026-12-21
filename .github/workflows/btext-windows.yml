@@ -73,7 +73,19 @@ jobs:
           cp windows/qwen-chat/* stage/
           cp -r btext btorch numba stage/
           rm -f stage/btext/package.json
-          ls stage
+          mkdir -p stage/gui
+          cp -r gui/server.b gui/web stage/gui/
+          cp gui/SplannesAI.ps1 stage/SplannesAI.ps1
+          ls -R stage | head -60
+
+      - name: Build SplannesAI.exe (launcher)
+        shell: pwsh
+        run: |
+          Install-Module ps2exe -Scope CurrentUser -Force -AllowClobber
+          Import-Module ps2exe
+          Invoke-ps2exe -inputFile "stage\SplannesAI.ps1" -outputFile "stage\SplannesAI.exe" -noConsole -title "SplannesAI" -product "SplannesAI" -version "1.0.${{ github.run_number }}.0" -company "Bantu" -description "SplannesAI local chat"
+          if (-not (Test-Path "stage\SplannesAI.exe")) { Write-Output "::error title=ps2exe::SplannesAI.exe was not produced"; exit 1 }
+          "SplannesAI.exe: $((Get-Item 'stage\SplannesAI.exe').Length) bytes"
 
       - name: Install NSIS
         shell: pwsh

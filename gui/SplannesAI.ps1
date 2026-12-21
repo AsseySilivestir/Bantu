@@ -2,8 +2,13 @@
 # when the window is closed and the app has been idle for a while.
 #   powershell -ExecutionPolicy Bypass -File SplannesAI.ps1
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (Test-Path (Join-Path $root "..\bantu.exe")) { $root = Split-Path -Parent $root }   # installed layout
+# Where are we? Installed: SplannesAI.exe sits next to bantu.exe. Development: this script is in gui\.
+$exeDir = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+if (Test-Path (Join-Path $exeDir "bantu.exe")) { $root = $exeDir }
+else {
+  $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+  if (Test-Path (Join-Path $here "bantu.exe")) { $root = $here } else { $root = Split-Path -Parent $here }
+}
 Set-Location $root
 $port = 17878
 $env:SPLANNES_PORT = "$port"
