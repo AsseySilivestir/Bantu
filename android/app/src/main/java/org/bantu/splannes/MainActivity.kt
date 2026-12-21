@@ -9,12 +9,17 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 
 /**
@@ -52,6 +57,7 @@ class MainActivity : Activity() {
                 installAssets()
                 startEngine()
                 val token = waitForToken()
+                waitForServer(token)
                 ui.post { showWeb(token) }
             } catch (e: Exception) {
                 Log.e(TAG, "start failed", e)
@@ -60,15 +66,50 @@ class MainActivity : Activity() {
         }
     }
 
+    private var pageToken: String = ""
+    private var retries = 0
+
     private fun showWeb(token: String) {
+        pageToken = token
         webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
-        webView.webViewClient = WebViewClient()
+        webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+        webView.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                // The engine can take a moment to start answering; try again a few times before giving up.
+                if (request.isForMainFrame && retries < 15) {
+                    retries++
+                    ui.postDelayed({ view.loadUrl(pageUrl()) }, 1000)
+                }
+            }
+        }
         webView.webChromeClient = WebChromeClient()
         webView.addJavascriptInterface(Bridge(), "Android")
         setContentView(webView)
-        webView.loadUrl("http://127.0.0.1:$PORT/#t=$token")
+        webView.loadUrl(pageUrl())
+    }
+
+    private fun pageUrl(): String = "http://127.0.0.1:$PORT/#t=$pageToken"
+
+    /** The token file appears before the server listens: wait until the server really answers. */
+    private fun waitForServer(token: String) {
+        val until = System.currentTimeMillis() + 90_000
+        while (System.currentTimeMillis() < until) {
+            try {
+                val c = URL("http://127.0.0.1:$PORT/api/ping").openConnection() as HttpURLConnection
+                c.connectTimeout = 1500
+                c.readTimeout = 3000
+                c.setRequestProperty("X-Splannes-Token", token)
+                val code = c.responseCode
+                c.disconnect()
+                if (code == 200) return
+            } catch (e: Exception) {
+                // not listening yet
+            }
+            Thread.sleep(300)
+        }
+        throw IllegalStateException("the engine is running but does not answer on port $PORT (see server.log)")
     }
 
     /** Copies gui/, btext/, btorch/, numba/ from the app's assets into storage (once per app version). */
